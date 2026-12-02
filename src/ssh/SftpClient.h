@@ -26,13 +26,14 @@ public:
     };
     using Done = std::function<void(std::string error)>;
 
-    SftpClient(SessionListener& listener, SshConnection::Params params);
+    SftpClient(SessionListener& listener, SshConnection::Params params); // no host: this computer's files, without SSH
     ~SftpClient() { stop(); }
 
     void start(Done opened);
     void setPassword(std::string password) { params_.password = std::move(password); } // before start()
     void stop();
     std::string home() const { return home_; }
+    bool local() const { return params_.host.empty(); }
 
     void list(std::string path, std::function<void(std::vector<Entry>, std::string error)> done);
     // a file, or a folder with everything in it
@@ -50,6 +51,8 @@ private:
     std::string error(const std::string& what) const;
     void call(std::function<int()> op, std::string failure, Done done); // op returns 0 on success
     int removeTree(const std::string& path);
+    static std::vector<Entry> localList(const std::string& path, std::string& failure);
+    static std::string copyLocal(const std::string& from, const std::string& to);
     std::string fetch(const std::string& remote, const std::string& local);
     std::string fetchFile(const std::string& remote, const std::string& local);
     std::string send(const std::string& local, const std::string& remote);

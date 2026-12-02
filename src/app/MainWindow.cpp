@@ -29,7 +29,7 @@
 #include "app/Prompts.h"
 #include "app/Snippets.h"
 #include "app/SshKeys.h"
-#include "app/TiledView.h"
+#include "app/SplitView.h"
 #include "app/SftpView.h"
 #include "app/Logins.h"
 #include "app/SshServers.h"
@@ -114,6 +114,7 @@
 #include <set>
 #include <map>
 #include <memory>
+#include <tuple>
 
 using rdc::Connection;
 using rdc::Protocol;
@@ -323,10 +324,18 @@ static DetachedWindow* activeDetached()
     return nullptr;
 }
 
-static TerminalView* terminalOf(QWidget* page) // the page, or the terminal in it
+static TerminalView* terminalOf(QWidget* page) // the page, the split's current one, or the terminal in it
 {
+    if (auto* split = qobject_cast<SplitView*>(page)) page = split->current();
     if (auto* terminal = qobject_cast<TerminalView*>(page)) return terminal;
     return page ? page->findChild<TerminalView*>() : nullptr;
+}
+
+static SplitView* splitOf(const QWidget* widget)
+{
+    for (QWidget* w = widget ? widget->parentWidget() : nullptr; w; w = w->parentWidget())
+        if (auto* split = qobject_cast<SplitView*>(w)) return split;
+    return nullptr;
 }
 
 static DetachedWindow* detachedOf(const QTreeWidgetItem* item) // only if it still exists
@@ -471,24 +480,29 @@ MainWindow::MainWindow(QWidget* parent)
         if (RemoteView* view = currentView()) QGuiApplication::clipboard()->setImage(view->screenshot());
     });
     connect(disconnectAction_, &QAction::triggered, this, [this] {
-        if (DetachedWindow* window = activeDetached()) delete window->page(); // its window closes with it
-        else if (tiled_ && tabs_->currentWidget() == tiled_) delete tiled_->current(); // its tile closes
+        DetachedWindow* window = activeDetached();
+        auto* split = qobject_cast<SplitView*>(window ? window->page() : tabs_->currentWidget());
+        if (split && split->count() > 1) delete split->current(); // the others stay
+        else if (window) delete window->page();                   // its window closes with it
         else closeTab(tabs_->currentIndex());
     });
     typeAllAction_ = new QAction(icons::lucide("radio"), tr("Type in &All Terminals"), this);
     typeAllAction_->setCheckable(true);
     typeAllAction_->setToolTip(tr("What you type or paste in one terminal goes to every connected terminal too"));
     connect(typeAllAction_, &QAction::toggled, this, [this](bool on) { typeAllCell_->setVisible(on); });
-    tileAction_ = new QAction(icons::lucide("columns-2"), tr("&Tile Terminals"), this);
-    tileAction_->setCheckable(true);
-    tileAction_->setToolTip(tr("The terminal tabs side by side in one tab; off puts them back"));
-    connect(tileAction_, &QAction::triggered, this, &MainWindow::setTiled);
+    splitMenu_ = new QMenu(tr("S&plit"), this);
+    splitMenu_->setIcon(icons::lucide("columns-2"));
+    splitMenu_->menuAction()->setToolTip(tr("The same connection again, beside this terminal in the same tab"));
+    for (auto [icon, text, orientation] : {std::tuple{"columns-2", tr("Split &Right"), Qt::Horizontal}, {"rows-2", tr("Split &Down"), Qt::Vertical}})
+        splitMenu_->addAction(icons::lucide(icon), text, this, [this, orientation] {
+            if (TerminalView* terminal = terminalOf(currentPage()); terminal && splitOf(terminal)) emit terminal->splitRequested(orientation);
+        });
     copyKeyAction_ = new QAction(icons::lucide("key-round"), tr("Copy My &Key to Server…"), this);
     copyKeyAction_->setToolTip(tr("Adds one of your SSH keys to the server's authorized keys, so it lets you in without a password"));
     connect(copyKeyAction_, &QAction::triggered, this, &MainWindow::copyKeyToServer);
     filesAction_ = new QAction(icons::lucide("panel-left"), tr("&Files"), this);
     filesAction_->setCheckable(true);
-    filesAction_->setToolTip(tr("The remote files beside the terminal (SFTP): upload, download, following its folder"));
+    filesAction_->setToolTip(tr("The files beside the terminal (SFTP for SSH): open, upload, download, following its folder"));
     connect(filesAction_, &QAction::triggered, this, [this](bool on) {
         TerminalView* terminal = terminalOf(currentPage());
         if (!terminal || !terminal->sidePanel()) return;
@@ -2243,15 +2257,17 @@ void MainWindow::wakeHost(const Connection& c, std::function<void()> next)
     knock();
 }
 
-void MainWindow::openSession(const Connection& c, QWidget* replace)
+void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* beside, Qt::Orientation orientation)
 {
     int at = -1;
-    if (replace) {
+    SplitView* split = splitOf(replace ? replace : beside); // a reconnect or a new terminal there
+    if (replace && split) replace->deleteLater();
+    else if (replace) {
         at = tabs_->indexOf(replace);
         tabs_->removeTab(at);
         replace->deleteLater();
     }
-    // runs once the tab closes, unless a reconnect replaced it
+    // runs once the tab closes, unless a reconnect replaced it; a split's tab keeps it through reconnects
     auto armed = std::make_shared<bool>(true);
     auto runPostCommand = [this, &c, armed](QWidget* page) {
         const QString command = QString::fromStdString(c.option("postCommand"));
@@ -2268,26 +2284,56 @@ void MainWindow::openSession(const Connection& c, QWidget* replace)
 
     if (c.protocol == Protocol::SSH || c.protocol == Protocol::Local || c.protocol == Protocol::Telnet || c.protocol == Protocol::Serial) {
         const bool local = c.protocol == Protocol::Local;
-        TerminalView* terminal = addTerminalTab(c,
-                                                local ? (c.option("shell").empty() ? tr("this computer")
-                                                                                   : tr("this computer · %1").arg(QFileInfo(QString::fromStdString(c.option("shell"))).fileName()))
-                                                : c.protocol == Protocol::Serial ? QStringLiteral("%1 · %2 baud").arg(QString::fromStdString(c.host)).arg(c.number("baud"))
-                                                : QString::fromStdString(c.username.empty() ? c.host : c.username + "@" + c.host) +
-                                                      (c.port > 0 ? QStringLiteral(":%1").arg(c.port) : QString()),
-                                                at);
-        runPostCommand(terminal);
+        const QString address = local ? (c.option("shell").empty() ? tr("this computer")
+                                                                   : tr("this computer · %1").arg(QFileInfo(QString::fromStdString(c.option("shell"))).fileName()))
+                                : c.protocol == Protocol::Serial ? QStringLiteral("%1 · %2 baud").arg(QString::fromStdString(c.host)).arg(c.number("baud"))
+                                : QString::fromStdString(c.username.empty() ? c.host : c.username + "@" + c.host) +
+                                      (c.port > 0 ? QStringLiteral(":%1").arg(c.port) : QString());
+        TerminalView* terminal;
+        const bool inSplit = split;
+        if (split) { // in the tab it splits
+            terminal = createTerminal(c, address);
+            if (replace) split->replace(replace, terminal);
+            else split->split(beside, terminal, orientation);
+        } else if (local || c.protocol == Protocol::SSH) { // can be split later
+            terminal = createTerminal(c, address);
+            split = new SplitView(terminal);
+            for (const char* p : {"protocol", "address"}) split->setProperty(p, terminal->property(p));
+            split->setProperty("connectionId", QString::fromStdString(c.id));
+            connect(split, &SplitView::emptied, split, &QObject::deleteLater);
+            connect(split, &SplitView::currentChanged, this, [this] {
+                updateSessionActions();
+                updateStatusInfo();
+                status_->clearMessage(); // it was about the other one, which may be gone
+            });
+            addSessionTab(split, name, local ? tr("This computer") : QString::fromStdString(c.host), at);
+        } else {
+            terminal = addTerminalTab(c, address, at);
+        }
+        if (!inSplit) runPostCommand(split ? static_cast<QWidget*>(split) : terminal);
         connect(terminal, &TerminalView::reconnectRequested, this, [this, terminal, c, armed] {
-            *armed = false;
+            if (!splitOf(terminal)) *armed = false;
             openSession(withTyped(c, terminal->typedCredentials()), terminal);
         });
+        connect(terminal, &TerminalView::splitRequested, this, [this, terminal, c](Qt::Orientation o) {
+            Connection again = withTyped(c, terminal->typedCredentials());
+            if (again.protocol == Protocol::Local && !terminal->directory().isEmpty()) again.options["workingDir"] = terminal->directory().toStdString();
+            openSession(again, nullptr, terminal, o);
+        });
         terminal->setProperty("connectionId", QString::fromStdString(c.id));
-        if (local) terminal->start(std::make_unique<rdc::LocalTerminalSession>(*terminal, c));
-        else if (c.protocol != Protocol::SSH) terminal->start(std::make_unique<rdc::StreamTerminalSession>(*terminal, c));
-        else {
+        const auto* old = qobject_cast<TerminalView*>(replace);
+        const bool panel = old ? old->sidePanelShown() : !beside && settings_->value(QStringLiteral("terminal/filePanel"), true).toBool(); // a split's new one without
+        if (local) {
+            terminal->start(std::make_unique<rdc::LocalTerminalSession>(*terminal, c));
+            addFilePanel(terminal, c, panel);
+        } else if (c.protocol != Protocol::SSH) {
+            terminal->start(std::make_unique<rdc::StreamTerminalSession>(*terminal, c));
+        } else {
             terminal->start(std::make_unique<rdc::SshTerminalSession>(*terminal, c, knownHostsFile()));
-            addFilePanel(terminal, c);
+            addFilePanel(terminal, c, panel);
         }
         terminal->setFocus();
+        updateSessionActions();
         return;
     }
     QScrollArea* scroll = createDisplay(c);
@@ -2327,7 +2373,7 @@ TerminalView* MainWindow::createTerminal(const Connection& c, const QString& add
     terminal->setProperty("ownColors", QString::fromStdString(c.option("colors")));
     configureTerminal(terminal);
     connect(terminal, &TerminalView::titleChanged, this, [this, terminal, host = QString::fromStdString(c.host)](const QString& title) {
-        tabs_->setTabToolTip(tabs_->indexOf(terminal), title.isEmpty() ? host : title);
+        tabs_->setTabToolTip(tabs_->indexOf(tabOf(terminal)), title.isEmpty() ? host : title);
         updateActiveList();
     });
     connect(terminal, &TerminalView::keyTyped, this, [this, terminal](int key, Qt::KeyboardModifiers m, const QString& text) {
@@ -2336,8 +2382,8 @@ TerminalView* MainWindow::createTerminal(const Connection& c, const QString& add
     connect(terminal, &TerminalView::pasted, this,
             [this, terminal](const QString& text) { typeIntoOthers(terminal, [&](TerminalView* t) { t->paste(text); }); });
     connect(terminal, &TerminalView::bell, this, [this, terminal] {
-        if (tabs_->currentWidget() != terminal) {
-            tabs_->setTabIcon(tabs_->indexOf(terminal), icons::lucide("bell"));
+        if (QWidget* tab = tabOf(terminal); tab && tabs_->currentWidget() != tab) {
+            tabs_->setTabIcon(tabs_->indexOf(tab), icons::lucide("bell"));
             updateActiveList();
         }
         QApplication::alert(this); // only acts while the window is inactive
@@ -2529,7 +2575,7 @@ void MainWindow::copyKeyToServer()
     auto* ssh = terminal && terminal->live() ? dynamic_cast<rdc::SshTerminalSession*>(terminal->session()) : nullptr;
     if (!ssh) return;
     const QString title = tr("Copy My Key to Server");
-    const QString host = tabs_->tabText(tabs_->indexOf(terminal)).remove(QLatin1Char('&'));
+    const QString host = tabs_->tabText(tabs_->indexOf(tabOf(terminal))).remove(QLatin1Char('&'));
     const QString publicPath = sshkeys::pick(this, host);
     if (publicPath.isEmpty() || !terminal) return;
     QFile file(publicPath);
@@ -2561,11 +2607,12 @@ void MainWindow::copyKeyToServer()
     });
 }
 
-void MainWindow::addFilePanel(TerminalView* terminal, const Connection& c)
+void MainWindow::addFilePanel(TerminalView* terminal, const Connection& c, bool shown)
 {
-    auto* files = new SftpView(rdc::SshConnection::fromConnection(c, knownHostsFile()), settings_, true);
+    auto* files = new SftpView(c.protocol == Protocol::Local ? rdc::SshConnection::Params{} : rdc::SshConnection::fromConnection(c, knownHostsFile()),
+                               settings_, true);
     terminal->setSidePanel(files);
-    terminal->setSidePanelShown(settings_->value(QStringLiteral("terminal/filePanel"), true).toBool());
+    terminal->setSidePanelShown(shown);
     connect(terminal, &TerminalView::stateChanged, files, [terminal, files](SessionState s) {
         if (s == SessionState::Connected && terminal->sidePanelShown()) files->start(terminal->takeTypedPassword()); // its host key known now
     });
@@ -2933,19 +2980,16 @@ void MainWindow::updateWindowTitle()
     setWindowTitle(title.isEmpty() ? QStringLiteral("Portal Mux") : tr("%1 — Portal Mux").arg(title));
 }
 
-void MainWindow::closeTab(int index)
-{
-    if (tiled_ && tabs_->widget(index) == tiled_) return setTiled(false); // the terminals go back to tabs
-    delete tabs_->widget(index);
-}
+void MainWindow::closeTab(int index) { delete tabs_->widget(index); }
 
 bool MainWindow::confirmCloseTab(int index)
 {
     QWidget* page = tabs_->widget(index);
-    if (tiled_ && page == tiled_) return true;
     const auto* view = page ? page->findChild<RemoteView*>() : nullptr;
     const auto* terminal = terminalOf(page);
-    if (!(view && view->live()) && !(terminal && terminal->live())) return true;
+    bool live = (view && view->live()) || (terminal && terminal->live());
+    for (const TerminalView* t : page ? page->findChildren<TerminalView*>() : QList<TerminalView*>()) live = live || t->live(); // a split's
+    if (!live) return true;
     return prompts::confirm(this, tr("Close Tab"), tr("Disconnect from \"%1\" and close its tab?").arg(tabs_->tabText(index).remove(QLatin1Char('&'))),
                             tr("&Disconnect"));
 }
@@ -2959,52 +3003,15 @@ QWidget* MainWindow::currentPage() const
 QWidget* MainWindow::tabPage() const
 {
     QWidget* page = tabs_->currentWidget();
-    return page && page == tiled_ ? tiled_->current() : page;
+    auto* split = qobject_cast<SplitView*>(page);
+    return split ? split->current() : page;
 }
 
-void MainWindow::setTiled(bool on)
+QWidget* MainWindow::tabOf(QWidget* widget) const
 {
-    if (on == bool(tiled_)) return;
-    if (on) {
-        std::vector<int> indexes;
-        for (int i = 0; i < tabs_->count(); ++i)
-            if (qobject_cast<TerminalView*>(tabs_->widget(i))) indexes.push_back(i);
-        if (indexes.size() < 2) return;
-        QWidget* was = tabs_->currentWidget();
-        tiledTabs_.clear();
-        for (int i : indexes) tiledTabs_.push_back({tabs_->widget(i), i, tabs_->tabText(i), tabs_->tabToolTip(i)});
-        for (auto it = indexes.rbegin(); it != indexes.rend(); ++it) tabs_->removeTab(*it);
-        tiled_ = new TiledView;
-        tiled_->setProperty("protocol", QStringLiteral("Terminal"));
-        for (const TiledTab& t : tiledTabs_) tiled_->add(t.page, t.text);
-        connect(tiled_, &TiledView::currentChanged, this, [this] {
-            updateSessionActions();
-            updateStatusInfo();
-        });
-        connect(tiled_, &TiledView::emptied, this, [this] { setTiled(false); });
-        const int at = tabs_->insertTab(indexes.front(), tiled_, tr("Terminals"));
-        tabs_->setTabIcon(at, icons::lucide("columns-2"));
-        tabs_->setCurrentIndex(at);
-        (qobject_cast<TerminalView*>(was) ? was : tiled_->current())->setFocus();
-    } else {
-        TiledView* view = tiled_;
-        tiled_ = nullptr;
-        QWidget* current = view->current();
-        const std::vector<QWidget*> pages = view->take();
-        tabs_->removeTab(tabs_->indexOf(view));
-        view->deleteLater();
-        for (const TiledTab& t : tiledTabs_) // their old places, as far as tabs closed since allow
-            if (std::find(pages.begin(), pages.end(), t.page) != pages.end())
-                tabs_->setTabToolTip(tabs_->insertTab(std::min(t.index, tabs_->count()), t.page, t.text), t.toolTip);
-        tiledTabs_.clear();
-        if (current) {
-            tabs_->setCurrentIndex(tabs_->indexOf(current));
-            current->setFocus();
-        }
-    }
-    updateActiveList();
-    updateSessionActions();
-    updateWindowTitle();
+    for (QWidget* w = widget; w; w = w->parentWidget())
+        if (tabs_->indexOf(w) >= 0) return w;
+    return nullptr;
 }
 
 RemoteView* MainWindow::currentView() const
@@ -3016,7 +3023,7 @@ RemoteView* MainWindow::currentView() const
 void MainWindow::detachTab(int index)
 {
     QWidget* page = tabs_->widget(index);
-    if (!page || page == tiled_) return;
+    if (!page) return;
     auto* window = new DetachedWindow(this, [this](DetachedWindow* w) { reattach(w); });
     window->title = tabs_->tabText(index);
     window->toolTip = tabs_->tabToolTip(index);
@@ -3080,7 +3087,8 @@ QList<QAction*> MainWindow::sessionTools(QWidget* page) const
         if (is({"Moonlight"})) tools << nullptr << relaunchAction_;
     } else if (TerminalView* terminal = terminalOf(page)) {
         if (terminal->sidePanel()) tools << filesAction_;
-        tools << snippetsMenu_->menuAction() << nullptr << typeAllAction_ << tileAction_;
+        tools << snippetsMenu_->menuAction() << nullptr << typeAllAction_;
+        if (splitOf(terminal)) tools << splitMenu_->menuAction();
         tools << nullptr << reconnectAction_;
     }
     return tools << nullptr << disconnectAction_;
@@ -3100,7 +3108,7 @@ void MainWindow::fillSessionBar(QToolBar* bar, const QList<QAction*>& tools)
     if (bar->actions() == actions) return;
     bar->clear();
     bar->addActions(actions);
-    for (QMenu* menu : {sendKeysMenu_, snippetsMenu_})
+    for (QMenu* menu : {sendKeysMenu_, snippetsMenu_, splitMenu_})
         if (auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(menu->menuAction())))
             button->setPopupMode(QToolButton::InstantPopup); // the menu opens on click
     if (bar == sessionBar_ && !bar->property("capsules").toBool()) { // as wide as it can, with text
@@ -3140,11 +3148,8 @@ void MainWindow::updateSessionActions()
     filesAction_->setChecked(terminal && terminal->sidePanelShown());
     usbAction_->setEnabled(view && currentPage()->property("protocol").toString() == QLatin1String("SPICE"));
     relaunchAction_->setEnabled(view && currentPage()->property("protocol").toString() == QLatin1String("Moonlight"));
-    detachAction_->setEnabled(tabs_->count() > 0 && !(tiled_ && tabs_->currentWidget() == tiled_));
-    int terminalTabs = 0;
-    for (int i = 0; i < tabs_->count(); ++i) terminalTabs += qobject_cast<TerminalView*>(tabs_->widget(i)) ? 1 : 0;
-    tileAction_->setEnabled(tiled_ || terminalTabs >= 2);
-    tileAction_->setChecked(tiled_);
+    detachAction_->setEnabled(tabs_->count() > 0);
+    splitMenu_->menuAction()->setEnabled(terminal && splitOf(terminal));
     fullScreenAction_->setEnabled(currentPage() || isFullScreen());
     disconnectAction_->setEnabled(currentPage());
     const RemoteView::Options o = view ? view->options() : RemoteView::Options{};
@@ -3168,7 +3173,6 @@ void MainWindow::changeEvent(QEvent* event)
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    setTiled(false); // the tabs to open next time
     QStringList open; // saved connections only: a quick connection or a VM console has no id
     auto note = [&open](QWidget* page) {
         if (const QString id = page ? page->property("connectionId").toString() : QString(); !id.isEmpty()) open << id;

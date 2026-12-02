@@ -9,6 +9,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__)
+#include <libproc.h>
 #include <util.h>
 #else
 #include <pty.h>
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -42,6 +44,7 @@ void LocalTerminalSession::disconnect() {}
 void LocalTerminalSession::write(std::span<const std::byte>) {}
 void LocalTerminalSession::resize(int, int) {}
 void LocalTerminalSession::run(std::stop_token) {}
+std::string LocalTerminalSession::directory() const { return {}; }
 
 #else
 
@@ -171,6 +174,20 @@ void LocalTerminalSession::resize(int cols, int rows)
     size.ws_col = static_cast<unsigned short>(cols);
     size.ws_row = static_cast<unsigned short>(rows);
     ioctl(master_, TIOCSWINSZ, &size);
+}
+
+std::string LocalTerminalSession::directory() const
+{
+    const pid_t pid = child_;
+    if (pid <= 0) return {};
+#if defined(__APPLE__)
+    proc_vnodepathinfo info{};
+    return proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) == sizeof info ? info.pvi_cdir.vip_path : "";
+#else
+    std::error_code ec;
+    const std::filesystem::path cwd = std::filesystem::read_symlink("/proc/" + std::to_string(pid) + "/cwd", ec);
+    return ec ? std::string() : cwd.string();
+#endif
 }
 
 #endif

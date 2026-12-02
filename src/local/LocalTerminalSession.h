@@ -18,6 +18,7 @@ public:
     void disconnect() override;
     void write(std::span<const std::byte> data) override;
     void resize(int cols, int rows) override;
+    std::string directory() const override;
 
 private:
     void run(std::stop_token stop);

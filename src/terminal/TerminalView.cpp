@@ -26,6 +26,7 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QToolButton>
 #include <QUrl>
 
@@ -143,7 +144,7 @@ struct TerminalView::Callbacks {
         v->oscPart_.append(frag.str, frag.len);
         if (frag.final) { // file://host/path
             const QUrl url(QString::fromUtf8(v->oscPart_));
-            if (url.isLocalFile() || url.scheme() == QLatin1String("file")) emit v->directoryChanged(url.path());
+            if (url.isLocalFile() || url.scheme() == QLatin1String("file")) emit v->directoryChanged(v->directory_ = url.path());
         }
         return 1;
     }
@@ -189,6 +190,14 @@ TerminalView::TerminalView(QWidget* parent)
     : QAbstractScrollArea(parent), vt_(vterm_new(rows_, cols_)), screen_(vterm_obtain_screen(vt_))
 {
     configure(QString(), 0, int(maxScrollback_));
+
+    directoryCheck_ = new QTimer(this);
+    directoryCheck_->setSingleShot(true);
+    directoryCheck_->setInterval(200);
+    connect(directoryCheck_, &QTimer::timeout, this, [this] {
+        const QString dir = session_ ? QString::fromStdString(session_->directory()) : QString();
+        if (!dir.isEmpty() && dir != directory_) emit directoryChanged(directory_ = dir);
+    });
 
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setCursor(Qt::IBeamCursor);
@@ -295,7 +304,8 @@ void TerminalView::onError(std::string message)
 {
     QMetaObject::invokeMethod(this, [this, text = QString::fromStdString(message)] {
         prompts::errorIn(this, tr("Connection error"), text, tr("&Reconnect"), [this](bool again) {
-            if (again) emit reconnectRequested(); // Close keeps the tab
+            if (again) emit reconnectRequested();
+            else emit closeRequested();
         });
     }, Qt::QueuedConnection);
 }
@@ -375,6 +385,7 @@ void TerminalView::feed(const char* data, size_t len)
     }
     vterm_input_write(vt_, rest.data(), rest.size());
     if (!altScreen_) checkPrompt();
+    directoryCheck_->start();
     updateScrollBar(atBottom);
     viewport()->update();
 }

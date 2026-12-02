@@ -310,6 +310,7 @@ void SftpView::activate(QTreeWidgetItem* item)
 
 void SftpView::openFile(const QString& name)
 {
+    if (client_.local()) return (void)QDesktopServices::openUrl(QUrl::fromLocalFile(remote(name)));
     if (!edits_) {
         edits_ = std::make_unique<QTemporaryDir>();
         watcher_ = new QFileSystemWatcher(this);
@@ -368,8 +369,10 @@ void SftpView::remove()
     const QList<QTreeWidgetItem*> items = chosen();
     if (items.isEmpty()) return;
     const bool folders = std::any_of(items.begin(), items.end(), [](const QTreeWidgetItem* i) { return i->data(0, DirRole).toBool(); });
-    QString question = items.size() == 1 ? tr("Delete \"%1\" on the server?").arg(items.first()->text(0))
-                                         : tr("Delete these %n items on the server?", nullptr, int(items.size()));
+    QString question = client_.local() ? (items.size() == 1 ? tr("Delete \"%1\"?").arg(items.first()->text(0))
+                                                            : tr("Delete these %n items?", nullptr, int(items.size())))
+                       : items.size() == 1 ? tr("Delete \"%1\" on the server?").arg(items.first()->text(0))
+                                           : tr("Delete these %n items on the server?", nullptr, int(items.size()));
     if (folders) question += QLatin1Char(' ') + tr("Folders go with everything in them.");
     if (!prompts::confirm(this, tr("Delete"), question, tr("&Delete"))) return;
     setBusy(tr("Deleting…"));

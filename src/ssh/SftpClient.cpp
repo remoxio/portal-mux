@@ -7,11 +7,18 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 
 namespace rdc {
+
+namespace fs = std::filesystem;
+
+static std::string failed(const std::string& what, const std::error_code& ec) { return ec ? what + ": " + ec.message() : ""; }
 
 SftpClient::SftpClient(SessionListener& listener, SshConnection::Params params)
     : listener_(listener), params_(std::move(params))
@@ -21,7 +28,7 @@ SftpClient::SftpClient(SessionListener& listener, SshConnection::Params params)
 void SftpClient::start(Done opened)
 {
     if (worker_.joinable()) return;
-    ssh_ = std::make_unique<SshConnection>(listener_, params_);
+    if (!local()) ssh_ = std::make_unique<SshConnection>(listener_, params_);
     worker_ = std::jthread([this, opened = std::move(opened)](std::stop_token st) { run(st, opened); });
 }
 
@@ -29,7 +36,7 @@ void SftpClient::stop()
 {
     if (!worker_.joinable()) return;
     worker_.request_stop();
-    ssh_->abort();
+    if (ssh_) ssh_->abort();
     wake_.notify_all();
     worker_.join();
 }
@@ -56,20 +63,29 @@ std::string SftpClient::error(const std::string& what) const
 
 void SftpClient::run(std::stop_token stop, Done opened)
 {
-    if (!ssh_->open([&] { return stop.stop_requested(); })) {
-        opened(stop.stop_requested() || ssh_->error().empty() ? "cancelled" : ssh_->error());
-        return;
-    }
-    sftp_ = sftp_new(ssh_->session());
-    if (!sftp_ || sftp_init(sftp_) != SSH_OK) {
-        opened(error("Could not start SFTP"));
-        if (sftp_) sftp_free(sftp_);
-        sftp_ = nullptr;
-        return;
-    }
-    if (char* path = sftp_canonicalize_path(sftp_, ".")) {
-        home_ = path;
-        ssh_string_free_char(path);
+    if (local()) {
+        const char* home = std::getenv("HOME");
+#ifdef _WIN32
+        if (!home) home = std::getenv("USERPROFILE");
+#endif
+        std::error_code ec;
+        home_ = home ? home : fs::current_path(ec).string();
+    } else {
+        if (!ssh_->open([&] { return stop.stop_requested(); })) {
+            opened(stop.stop_requested() || ssh_->error().empty() ? "cancelled" : ssh_->error());
+            return;
+        }
+        sftp_ = sftp_new(ssh_->session());
+        if (!sftp_ || sftp_init(sftp_) != SSH_OK) {
+            opened(error("Could not start SFTP"));
+            if (sftp_) sftp_free(sftp_);
+            sftp_ = nullptr;
+            return;
+        }
+        if (char* path = sftp_canonicalize_path(sftp_, ".")) {
+            home_ = path;
+            ssh_string_free_char(path);
+        }
     }
     opened("");
 
@@ -83,13 +99,18 @@ void SftpClient::run(std::stop_token stop, Done opened)
         }
         for (auto& t : tasks) t();
     }
-    sftp_free(sftp_);
+    if (sftp_) sftp_free(sftp_);
     sftp_ = nullptr;
 }
 
 void SftpClient::list(std::string path, std::function<void(std::vector<Entry>, std::string)> done)
 {
     post([this, path = std::move(path), done = std::move(done)] {
+        if (local()) {
+            std::string failure;
+            std::vector<Entry> entries = localList(path, failure);
+            return done(std::move(entries), failure);
+        }
         sftp_dir dir = sftp_opendir(sftp_, path.c_str());
         if (!dir) return done({}, error("Cannot open " + path));
         std::vector<Entry> entries;
@@ -113,6 +134,38 @@ void SftpClient::list(std::string path, std::function<void(std::vector<Entry>, s
     });
 }
 
+std::vector<SftpClient::Entry> SftpClient::localList(const std::string& path, std::string& failure)
+{
+    std::vector<Entry> entries;
+    std::error_code ec;
+    for (fs::directory_iterator it(path, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code ignored;
+        Entry e;
+        e.name = it->path().filename().string();
+        e.directory = it->is_directory(ignored); // a linked folder opens as one
+        if (!e.directory) e.size = it->is_regular_file(ignored) ? it->file_size(ignored) : 0;
+        const fs::file_time_type changed = it->last_write_time(ignored);
+        if (!ignored) // shortcut: file_clock to system_clock by the offset now; clock_cast is missing on some platforms
+            e.mtime = std::chrono::duration_cast<std::chrono::seconds>(
+                          (changed - fs::file_time_type::clock::now() + std::chrono::system_clock::now()).time_since_epoch())
+                          .count();
+        e.permissions = unsigned(it->symlink_status(ignored).permissions()) & 07777u;
+        entries.push_back(std::move(e));
+    }
+    failure = failed("Cannot open " + path, ec);
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+        return a.directory != b.directory ? a.directory : a.name < b.name;
+    });
+    return failure.empty() ? entries : std::vector<Entry>{};
+}
+
+std::string SftpClient::copyLocal(const std::string& from, const std::string& to)
+{
+    std::error_code ec;
+    fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing | fs::copy_options::copy_symlinks, ec);
+    return failed("Cannot copy " + from, ec);
+}
+
 void SftpClient::download(std::string remote, std::string local, Done done)
 {
     post([this, remote = std::move(remote), local = std::move(local), done = std::move(done)] { done(fetch(remote, local)); });
@@ -134,6 +187,7 @@ static bool unsafeName(const std::string& name)
 
 std::string SftpClient::fetch(const std::string& remote, const std::string& local)
 {
+    if (this->local()) return copyLocal(remote, local);
     sftp_attributes a = sftp_stat(sftp_, remote.c_str());
     if (!a) return error("Cannot open " + remote);
     const bool directory = a->type == SSH_FILEXFER_TYPE_DIRECTORY;
@@ -188,7 +242,7 @@ std::string SftpClient::fetchFile(const std::string& remote, const std::string& 
 
 std::string SftpClient::send(const std::string& local, const std::string& remote)
 {
-    namespace fs = std::filesystem;
+    if (this->local()) return copyLocal(local, remote);
     std::error_code ec;
     if (!fs::is_directory(local, ec)) return sendFile(local, remote);
     if (sftp_mkdir(sftp_, remote.c_str(), 0755) != 0) {
@@ -232,6 +286,12 @@ void SftpClient::call(std::function<int()> op, std::string failure, Done done)
 void SftpClient::rename(std::string from, std::string to, Done done)
 {
     post([this, from = std::move(from), to = std::move(to), done = std::move(done)] {
+        if (local()) {
+            std::error_code ec;
+            if (fs::exists(fs::symlink_status(to, ec))) return done(fs::path(to).filename().string() + " already exists");
+            fs::rename(from, to, ec);
+            return done(failed("Cannot rename " + from, ec));
+        }
         if (sftp_attributes a = sftp_lstat(sftp_, to.c_str())) { // libssh's posix-rename would replace it
             sftp_attributes_free(a);
             return done(to.substr(to.find_last_of('/') + 1) + " already exists");
@@ -261,16 +321,31 @@ int SftpClient::removeTree(const std::string& path)
 
 void SftpClient::remove(std::string path, Done done)
 {
+    if (local()) return post([path, done = std::move(done)] {
+        std::error_code ec;
+        fs::remove_all(path, ec); // a link is removed, not followed
+        done(failed("Cannot delete " + path, ec));
+    });
     call([this, path] { return removeTree(path); }, "Cannot delete " + path, std::move(done));
 }
 
 void SftpClient::makeFolder(std::string path, Done done)
 {
+    if (local()) return post([path, done = std::move(done)] {
+        std::error_code ec;
+        if (!fs::create_directory(path, ec) && !ec) return done(fs::path(path).filename().string() + " already exists");
+        done(failed("Cannot create " + path, ec));
+    });
     call([this, path] { return sftp_mkdir(sftp_, path.c_str(), 0755); }, "Cannot create " + path, std::move(done));
 }
 
 void SftpClient::makeFile(std::string path, Done done)
 {
+    if (local()) return post([path, done = std::move(done)] {
+        FILE* f = std::fopen(path.c_str(), "wx"); // not over an existing one
+        if (f) std::fclose(f);
+        done(f ? "" : "Cannot create " + path + ": " + std::strerror(errno));
+    });
     call([this, path] {
         sftp_file f = sftp_open(sftp_, path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
         return f ? sftp_close(f) : -1;
@@ -279,6 +354,11 @@ void SftpClient::makeFile(std::string path, Done done)
 
 void SftpClient::setPermissions(std::string path, unsigned mode, Done done)
 {
+    if (local()) return post([path, mode, done = std::move(done)] {
+        std::error_code ec;
+        fs::permissions(path, fs::perms(mode & 07777u), ec);
+        done(failed("Cannot change " + path, ec));
+    });
     call([this, path, mode] { return sftp_chmod(sftp_, path.c_str(), mode); }, "Cannot change " + path, std::move(done));
 }
 

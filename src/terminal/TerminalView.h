@@ -18,6 +18,7 @@
 class QFile;
 class QLabel;
 class QLineEdit;
+class QTimer;
 
 // Terminal widget on libvterm; mouse-aware programs get clicks, Shift+mouse selects.
 class TerminalView : public QAbstractScrollArea, public rdc::TerminalListener {
@@ -32,6 +33,7 @@ public:
     void setColorScheme(std::string_view key); // terminal/ColorSchemes.h
     void start(std::unique_ptr<rdc::TerminalSession> session);
     rdc::TerminalSession* session() const { return session_.get(); }
+    QString directory() const { return directory_; } // the shell's last known folder
     QSize grid() const { return {cols_, rows_}; }
 
     void onStateChanged(rdc::SessionState state) override;
@@ -60,7 +62,8 @@ signals:
     void reconnectRequested();
     void gridChanged();
     void bell();
-    void directoryChanged(const QString& path); // the shell's, by OSC 7
+    void directoryChanged(const QString& path); // the shell's, by OSC 7 or from the session
+    void splitRequested(Qt::Orientation orientation); // the same connection again, beside this one
     void promptShown(const QString& prompt);   // "user@host:folder" of a new "user@host:folder$ " prompt at the cursor
     void keyTyped(int key, Qt::KeyboardModifiers m, const QString& text); // by the user, not typeKey()
     void pasted(const QString& text); // by the user: the clipboard or the selection
@@ -160,6 +163,8 @@ private:
     std::string titlePart_; // the title arrives in pieces
     std::string oscPart_;   // OSC 7 too
     long long promptLine_ = -1; // checkPrompt()'s last
+    QString directory_;
+    QTimer* directoryCheck_; // once output settles
     QString prompt_;
     std::string clipPart_;  // OSC 52, decoded
     QPointer<QWidget> side_;

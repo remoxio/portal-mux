@@ -36,7 +36,6 @@ class QToolBar;
 class RemoteView;
 class SessionTabs;
 class TerminalView;
-class TiledView;
 class VmConsole;
 class VmView;
 class QListWidget;
@@ -102,25 +101,20 @@ private:
     void runPreCommand(const rdc::Connection& connection, std::function<void()> next);
     void wakeHost(const rdc::Connection& connection, std::function<void()> next);
     // replace: a reconnect, skips the commands
-    void openSession(const rdc::Connection& connection, QWidget* replace = nullptr);
+    // replace: a reconnect, in its place; beside: a split, the new terminal right of it (Horizontal) or below
+    void openSession(const rdc::Connection& connection, QWidget* replace = nullptr, QWidget* beside = nullptr,
+                     Qt::Orientation orientation = Qt::Horizontal);
     QScrollArea* createDisplay(const rdc::Connection& connection);
     TerminalView* createTerminal(const rdc::Connection& connection, const QString& address, const QString& protocol = {});
     TerminalView* addTerminalTab(const rdc::Connection& connection, const QString& address, int at, const QString& protocol = {}); // not started
     void openVmConsole(LibvirtVms* host, const std::string& uuid);
     void addVmTab(VmConsole* console); // named by its windowTitle()
-    void addFilePanel(TerminalView* terminal, const rdc::Connection& c); // SFTP beside an SSH terminal
+    void addFilePanel(TerminalView* terminal, const rdc::Connection& c, bool shown); // SFTP beside an SSH terminal, local files beside a local one
     void copyKeyToServer();
     void fillSnippetsMenu();
     void typeIntoOthers(TerminalView* source, const std::function<void(TerminalView*)>& type); // with Type in All Terminals on
-    void setTiled(bool on);
-    QWidget* tabPage() const; // the current tab's session: in Tile Terminals, the tile last focused
-    TiledView* tiled_ = nullptr;
-    struct TiledTab {
-        QWidget* page;
-        int index;
-        QString text, toolTip;
-    };
-    std::vector<TiledTab> tiledTabs_; // where they go back to
+    QWidget* tabPage() const; // the current tab's session: in a split, the terminal last focused
+    QWidget* tabOf(QWidget* widget) const; // the tab page it is in, if any
     QLabel* typeAllCell_ = nullptr;
     void openVmSerial(LibvirtVms* host, const std::string& uuid, QWidget* replace = nullptr);
     void showProxmoxConsole(const QString& key);
@@ -191,7 +185,8 @@ private:
     QMenu *sendKeysMenu_, *snippetsMenu_;
     QAction *toolBarAction_, *sidebarAction_, *statusBarAction_, *tabBarAction_;
     QActionGroup* toolBarStyle_ = nullptr; // macOS: Icon Only, Icon and Text, Text Only
-    QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *copyKeyAction_, *typeAllAction_, *tileAction_;
+    QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *copyKeyAction_, *typeAllAction_;
+    QMenu* splitMenu_;
     QList<QAction*> viewToggles_; // View menu: Show KVM Manager, Show Proxmox
     struct SidebarView {
         QString key, title;
