@@ -148,6 +148,7 @@ private:
     std::unique_ptr<QFile> log_;
     long long pushed_ = 0, logged_ = 0; // lines into the scrollback (minus those taken back), and how many of them are logged
     bool resizing_ = false;
+    bool resizeQueued_ = false;
     int cellW_ = 8, cellH_ = 16, ascent_ = 12;
     VTermPos cursor_{0, 0};
     bool cursorVisible_ = true;

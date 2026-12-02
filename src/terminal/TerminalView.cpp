@@ -1,6 +1,7 @@
 #include "terminal/TerminalView.h"
 #include "app/Icons.h"
 #include "terminal/ColorSchemes.h"
+#include "terminal/VtermResize.h"
 
 #include "app/Look.h"
 
@@ -74,7 +75,10 @@ struct TerminalView::Callbacks {
         TerminalView* v = view(user);
         switch (prop) {
         case VTERM_PROP_CURSORVISIBLE: v->cursorVisible_ = value->boolean; break;
-        case VTERM_PROP_ALTSCREEN: v->altScreen_ = value->boolean; break;
+        case VTERM_PROP_ALTSCREEN: // libvterm swaps buffers after this, so the top row is still the one left
+            unmarkTopRow(v->vt_);
+            v->altScreen_ = value->boolean;
+            break;
         case VTERM_PROP_MOUSE:
             v->mouseMode_ = value->number;
             v->viewport()->setCursor(value->number == VTERM_PROP_MOUSE_NONE ? Qt::IBeamCursor : Qt::ArrowCursor);
@@ -359,7 +363,10 @@ void TerminalView::placeSidePanel()
         side_->setGeometry(r.left(), r.top(), width, r.height());
         sideEdge_->setGeometry(r.left() + width, r.top(), 5, r.height());
     }
-    resizeTerminal();
+    if (!resizeQueued_) { // once the layout settles: a split passes this pane through tiny sizes, which would reach the server
+        resizeQueued_ = true;
+        QMetaObject::invokeMethod(this, [this] { resizeQueued_ = false, resizeTerminal(); }, Qt::QueuedConnection);
+    }
 }
 
 bool TerminalView::focusNextPrevChild(bool next)
@@ -468,7 +475,7 @@ void TerminalView::resizeTerminal()
     cols_ = cols;
     rows_ = rows;
     resizing_ = true;
-    vterm_set_size(vt_, rows_, cols_);
+    resizeVterm(vt_, rows_, cols_);
     resizing_ = false;
     if (session_) session_->resize(cols_, rows_);
     updateScrollBar(true);
@@ -502,8 +509,8 @@ bool TerminalView::wraps(int line) const
 {
     const int next = line + 1 - int(scrollback_.size()); // its screen row
     if (next >= rows_) return false;
-    if (next >= 0) return vterm_state_get_lineinfo(vterm_obtain_state(vt_), next)->continuation;
-    // shortcut: the scrollback keeps no wrap marks, so a full line counts as wrapped
+    if (next > 0) return vterm_state_get_lineinfo(vterm_obtain_state(vt_), next)->continuation;
+    // shortcut: the scrollback keeps no wrap marks (and the top row loses its own), so a full line counts as wrapped
     const Line& cells = scrollback_[size_t(line)];
     return !cells.empty() && cells.back().chars[0] && cells.back().chars[0] != ' ';
 }

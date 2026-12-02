@@ -50,7 +50,7 @@ private:
         QImageReader reader(&buffer, "svg");
         reader.setScaledSize(size * scale);
         QImage image = reader.read().convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        if (color.alpha() < 255) {
+        if (color.alpha() < 255 && !image.isNull()) {
             QImage faded(image.size(), QImage::Format_ARGB32_Premultiplied);
             faded.fill(Qt::transparent);
             QPainter p(&faded);

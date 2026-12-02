@@ -22,6 +22,13 @@ SplitView::SplitView(QWidget* first, QWidget* parent) : QWidget(parent), layout_
     });
 }
 
+SplitView::~SplitView()
+{
+    // QWidget deletes the pages after our members are gone, so their signals must not reach us
+    disconnect(qApp, nullptr, this, nullptr);
+    for (QWidget* p : pages_) disconnect(p, nullptr, this, nullptr);
+}
+
 void SplitView::watch(QWidget* page)
 {
     pages_.push_back(page);

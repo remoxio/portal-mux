@@ -13,6 +13,7 @@ class SplitView : public QWidget {
 
 public:
     explicit SplitView(QWidget* first, QWidget* parent = nullptr);
+    ~SplitView() override;
     void split(QWidget* beside, QWidget* page, Qt::Orientation orientation); // Horizontal: page right of beside; Vertical: below
     void replace(QWidget* old, QWidget* page);                               // old is left to its owner
     QWidget* current() const;

@@ -18,6 +18,7 @@
 #include "ssh/SshForwards.h"
 #include "ssh/SshTunnel.h"
 #include "stream/Telnet.h"
+#include "terminal/VtermResize.h"
 
 #include <winpr/input.h>
 
@@ -713,8 +714,29 @@ static void localTerminalTests()
     assert(mine.find(localTerminalId)->name == "my shell" && mine.find(localTerminalId)->group == "Homelab");
 }
 
+static void vtermResizeTests()
+{
+    VTerm* vt = vterm_new(24, 80);
+    VTermScreen* screen = vterm_obtain_screen(vt);
+    vterm_screen_enable_reflow(screen, true);
+    vterm_screen_reset(screen, 1);
+    const std::string line(1990, 'x'); // more than a screen, the cursor still in it: vterm_set_size aborts
+    vterm_input_write(vt, line.data(), line.size());
+    resizeVterm(vt, 10, 30);
+    resizeVterm(vt, 24, 80);
+    vterm_input_write(vt, "\r\n$ ", 4);
+    resizeVterm(vt, 1, 2); // a pane on its way into a split
+    vterm_input_write(vt, "\r\x1b[J$ ", 6);
+    resizeVterm(vt, 18, 55);
+    VTermPos at;
+    vterm_state_get_cursorpos(vterm_obtain_state(vt), &at);
+    assert(at.row >= 0 && at.row < 18 && at.col >= 0 && at.col < 55);
+    vterm_free(vt);
+}
+
 int main()
 {
+    vtermResizeTests();
     importTests();
     localTerminalTests();
     azureTests();
