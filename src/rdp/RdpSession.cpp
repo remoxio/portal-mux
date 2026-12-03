@@ -937,7 +937,11 @@ void RdpSession::sendLayout()
     monitor.DesktopScaleFactor = UINT32(scale);
     monitor.DeviceScaleFactor = deviceScale(scale);
     WLog_INFO("portal-mux.rdp", "%s: asking for a %dx%d desktop at %d%%", label().c_str(), wantWidth_, wantHeight_, scale);
-    if (disp_->SendMonitorLayout(disp_, 1, &monitor) == CHANNEL_RC_OK) sentScale_ = scale;
+    if (disp_->SendMonitorLayout(disp_, 1, &monitor) != CHANNEL_RC_OK) return;
+    sentScale_ = scale;
+    // a reconnect connects at it too
+    freerdp_settings_set_uint32(context_->settings, FreeRDP_DesktopScaleFactor, UINT32(scale));
+    freerdp_settings_set_uint32(context_->settings, FreeRDP_DeviceScaleFactor, deviceScale(scale));
 }
 
 // "x,y,width,height,primary,pixel ratio %;…" in this computer's pixels, from MainWindow's screens
@@ -1092,7 +1096,10 @@ bool RdpSession::reconnect(std::stop_token stop, bool always)
         std::unique_lock lock(mutex);
         if (attempt > 0 && stopped.wait_for(lock, stop, std::chrono::seconds(2), [] { return false; })) return false;
         if (stop.stop_requested()) return false;
-        if (freerdp_reconnect(context_->instance)) return true;
+        if (freerdp_reconnect(context_->instance)) {
+            sentScale_ = 0; // the layout again once its channel is back: the server may keep the old scale
+            return true;
+        }
         switch (freerdp_get_last_error(context_)) { // server said no: retrying won't help
         case FREERDP_ERROR_CONNECT_CANCELLED:
         case FREERDP_ERROR_AUTHENTICATION_FAILED:
