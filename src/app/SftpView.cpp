@@ -30,7 +30,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
-#include <QPushButton>
 #include <QSettings>
 #include <QTreeWidget>
 #include <QUrl>
@@ -45,33 +44,16 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
     : QWidget(parent), client_(*this, std::move(params)), settings_(settings)
 {
     pathEdit_ = new QLineEdit;
-    QAbstractButton *up, *refresh, *uploadButton, *downloadButton;
-    QToolButton* hiddenButton = nullptr;
-    if (panel) { // icons, the path under them
-        auto button = [](const char* icon, const QString& tip) {
-            auto* b = new QToolButton;
-            b->setIcon(icons::lucide(icon));
-            b->setToolTip(tip);
-            b->setAutoRaise(true);
-            return b;
-        };
-        up = button("arrow-up", tr("Up"));
-        refresh = button("refresh-cw", tr("Refresh"));
-        uploadButton = button("upload", tr("Upload… (or drop files on the list)"));
-        downloadButton = button("download", tr("Download the selection…"));
-        hiddenButton = button("eye-off", tr("Hidden files (Ctrl+H)"));
-        hiddenButton->setCheckable(true);
-        follow_ = button("terminal", tr("Follow the terminal's folder"));
+    if (panel) {
+        follow_ = new QToolButton;
+        follow_->setIcon(icons::lucide("terminal"));
+        follow_->setToolTip(tr("Follow the terminal's folder"));
+        follow_->setAutoRaise(true);
         follow_->setCheckable(true);
         follow_->setChecked(true);
         connect(follow_, &QToolButton::toggled, this, [this](bool on) {
             if (on) setBusy(tr("Follows the terminal: its prompt must show the folder (OSC 7, the window title, or user@host:folder)."));
         });
-    } else {
-        up = new QPushButton(icons::lucide("arrow-up"), tr("&Up"));
-        refresh = new QPushButton(icons::lucide("refresh-cw"), tr("&Refresh"));
-        uploadButton = new QPushButton(icons::lucide("upload"), tr("U&pload…"));
-        downloadButton = new QPushButton(icons::lucide("download"), tr("&Download…"));
     }
     list_ = new QTreeWidget;
     list_->setHeaderLabels({tr("Name"), tr("Size"), tr("Modified")});
@@ -86,38 +68,16 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
     status_ = new QLabel;
     status_->setWordWrap(panel);
 
-    auto* bar = new QHBoxLayout;
-    auto* layout = new QVBoxLayout(this);
-    if (panel) {
-        layout->setContentsMargins(4, 2, 0, 2);
-        layout->setSpacing(2);
-        bar->setSpacing(0);
-        for (QAbstractButton* b : {up, refresh, uploadButton, downloadButton, static_cast<QAbstractButton*>(hiddenButton)}) bar->addWidget(b);
-        bar->addStretch();
-        bar->addWidget(follow_);
-        layout->addLayout(bar);
-        layout->addWidget(pathEdit_);
-        list_->setFrameShape(QFrame::NoFrame);
-    } else {
-        bar->addWidget(up);
-        bar->addWidget(pathEdit_, 1);
-        bar->addWidget(refresh);
-        bar->addWidget(uploadButton);
-        bar->addWidget(downloadButton);
-        layout->addLayout(bar);
-    }
-    layout->addWidget(list_, 1);
-    layout->addWidget(status_);
-
-    // the list's menu; the shortcuts while it has the focus
+    // the shortcuts while the list has the focus
     auto action = [this](const char* icon, const QString& text, auto slot, QKeySequence key = {}) {
-        auto* a = new QAction(icon ? icons::lucide(icon) : QIcon(), text, list_);
+        auto* a = new QAction(icons::lucide(icon), text, list_);
         a->setShortcut(key);
         a->setShortcutContext(Qt::WidgetShortcut);
         list_->addAction(a);
         connect(a, &QAction::triggered, this, slot);
         return a;
     };
+    QAction* up = action("arrow-up", tr("&Up"), [this] { open(QFileInfo(path_).path()); });
     open_ = action("external-link", tr("&Open"), [this] { activate(list_->currentItem()); });
     download_ = action("download", tr("&Download…"), &SftpView::download);
     rename_ = action("text-cursor-input", tr("&Rename"), &SftpView::rename, Qt::Key_F2);
@@ -130,39 +90,54 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
     });
     newFolder_ = action("folder-plus", tr("New &Folder…"), [this] { create(true); });
     newFile_ = action("file-plus", tr("New F&ile…"), [this] { create(false); });
-    upload_ = action("upload", tr("&Upload Here…"), qOverload<>(&SftpView::upload));
-    uploadFolder_ = action("folder-up", tr("Upload a Folder &Here…"), [this] {
+    upload_ = action("upload", tr("&Upload…"), qOverload<>(&SftpView::upload));
+    uploadFolder_ = action("folder-up", tr("Upload &Folder…"), [this] {
         const QString folder = QFileDialog::getExistingDirectory(this, tr("Upload a folder"), QDir::homePath());
         if (!folder.isEmpty()) upload(QStringList{folder});
     });
     refresh_ = action("refresh-cw", tr("R&efresh"), [this] { open(path_); }, QKeySequence::Refresh);
-    hidden_ = action(nullptr, tr("Show &Hidden Files"), [this] {
+    hidden_ = action("eye-off", tr("&Hidden Files"), [this] {
         settings_->setValue(QStringLiteral("files/showHidden"), hidden_->isChecked());
         open(path_);
     }, QKeySequence(Qt::CTRL | Qt::Key_H));
     hidden_->setCheckable(true);
     hidden_->setChecked(settings_->value(QStringLiteral("files/showHidden"), true).toBool());
-    if (hiddenButton) {
-        hiddenButton->setChecked(hidden_->isChecked());
-        connect(hiddenButton, &QToolButton::clicked, this, [this, hiddenButton] {
-            hidden_->trigger();
-            hiddenButton->setChecked(hidden_->isChecked()); // unchanged while disconnected
-        });
-        connect(hidden_, &QAction::toggled, hiddenButton, &QToolButton::setChecked);
+    upload_->setToolTip(tr("Upload files… (or drop them on the list)"));
+
+    // the folder's actions; the selection's are in its menu
+    auto* bar = new QHBoxLayout;
+    auto* layout = new QVBoxLayout(this);
+    auto button = [bar, panel](QAction* a) {
+        auto* b = new QToolButton;
+        b->setDefaultAction(a);
+        b->setAutoRaise(true);
+        if (!panel) b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        bar->addWidget(b);
+    };
+    for (QAction* a : {up, refresh_, newFolder_, newFile_, upload_, uploadFolder_, hidden_}) button(a);
+    bar->addStretch();
+    if (panel) {
+        bar->addWidget(follow_);
+        bar->setSpacing(0);
+        layout->setContentsMargins(4, 2, 0, 2);
+        layout->setSpacing(2);
+        list_->setFrameShape(QFrame::NoFrame);
     }
+    layout->addLayout(bar);
+    layout->addWidget(pathEdit_);
+    layout->addWidget(list_, 1);
+    layout->addWidget(status_);
+
     list_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        if (!list_->itemAt(pos)) return;
         updateActions();
         QMenu menu(this);
-        if (list_->itemAt(pos)) {
-            menu.addActions({open_, download_});
-            menu.addSeparator();
-            menu.addActions({rename_, delete_, permissions_});
-            menu.addSeparator();
-        }
-        menu.addActions({copyPath_, newFolder_, newFile_, upload_, uploadFolder_});
+        menu.addActions({open_, download_});
         menu.addSeparator();
-        menu.addActions({refresh_, hidden_});
+        menu.addActions({rename_, delete_, permissions_});
+        menu.addSeparator();
+        menu.addAction(copyPath_);
         menu.exec(list_->viewport()->mapToGlobal(pos));
     });
     connect(list_, &QTreeWidget::itemSelectionChanged, this, &SftpView::updateActions);
@@ -184,11 +159,7 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
     });
     updateActions();
 
-    connect(up, &QAbstractButton::clicked, this, [this] { open(QFileInfo(path_).path()); });
-    connect(refresh, &QAbstractButton::clicked, refresh_, &QAction::trigger);
     connect(pathEdit_, &QLineEdit::returnPressed, this, [this] { open(pathEdit_->text()); });
-    connect(uploadButton, &QAbstractButton::clicked, this, qOverload<>(&SftpView::upload));
-    connect(downloadButton, &QAbstractButton::clicked, this, &SftpView::download);
     connect(list_, &QTreeWidget::itemActivated, this, &SftpView::activate);
     setBusy(panel ? tr("Connects once the terminal is logged in.") : QString());
 }
