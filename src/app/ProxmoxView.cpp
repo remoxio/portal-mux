@@ -132,6 +132,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     };
     add_ = make("plus", tr("&Add Server…"), [this] { editServer(nullptr); });
     refresh_ = make("refresh-cw", tr("Re&fresh"), [this] { refreshAll(); });
+    hideStopped_ = hideStoppedAction(this, settings_, QStringLiteral("hideStopped/proxmox"), [this] { rebuild(); });
     actions_ = makeActions(this, [this] { return std::pair(selectedClient(), selectedGuest()); });
     const Actions& a = actions_;
     edit_ = make("pencil", tr("&Edit Server…"), [this] {
@@ -168,7 +169,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     rebuild();
 }
 
-QList<QAction*> ProxmoxView::titleActions() const { return {add_, refresh_, web_}; }
+QList<QAction*> ProxmoxView::titleActions() const { return {add_, refresh_, web_, hideStopped_}; }
 
 ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& target)
 {
@@ -469,9 +470,10 @@ void ProxmoxView::rebuild()
             node->setToolTip(0, nodeTip);
             for (const Guest& g : client->resources().guests) {
                 if (g.node != n.name) continue;
+                const bool running = g.status == "running", paused = g.status == "paused" || g.status == "suspended";
+                if (hideStopped_->isChecked() && !running && !paused && g.status != "prelaunch") continue;
                 auto* guest = new QTreeWidgetItem(node, {QStringLiteral("%1 %2").arg(g.vmid).arg(QString::fromStdString(g.name))});
                 guest->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(g.key()));
-                const bool running = g.status == "running", paused = g.status == "paused" || g.status == "suspended";
                 GuestRow row{g.type == "lxc" ? "box" : "monitor", running || paused,
                              running ? "play" : paused ? "pause" : g.status == "prelaunch" ? "power" : nullptr,
                              running ? green : orange, QString::fromStdString(g.name), QStringLiteral("%1 · %2").arg(g.vmid).arg(guestState(g)),

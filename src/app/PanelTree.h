@@ -40,6 +40,9 @@ void foldLater(QTreeView* view, const QModelIndex& index);
 // right-click menus by row: a guest's own actions, a host's or server's, and on empty space only `empty`
 void rowMenus(QTreeWidget* tree, std::function<bool()> onGuest, QList<QAction*> guest, QList<QAction*> host, QList<QAction*> empty);
 
+// A title-bar toggle that hides the VMs that are off, kept in the settings under `key`; changed: rebuild the rows
+QAction* hideStoppedAction(QObject* owner, QSettings* settings, const QString& key, std::function<void()> changed);
+
 // Folded rows kept in the settings across restarts; a row's id is its data(0, role), empty: not kept
 class Folding : public QObject {
 public:

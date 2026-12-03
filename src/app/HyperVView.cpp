@@ -152,6 +152,7 @@ HyperVView::HyperVView(QSettings* settings, QString configDir, QWidget* parent)
     addHost_ = make("plus", tr("&Add Host…"), [this] { addHost(); });
     addHost_->setToolTip(tr("A Hyper-V host from Settings → SSH Servers"));
     removeHost_ = make("trash", tr("Re&move Host"), [this] { removeHost(selectedHost()); });
+    hideStopped_ = hideStoppedAction(this, settings_, QStringLiteral("hideStopped/hyperv"), [this] { rebuild(); });
     auto separator = [this] {
         auto* s = new QAction(this);
         s->setSeparator(true);
@@ -193,7 +194,7 @@ HyperVView::HyperVView(QSettings* settings, QString configDir, QWidget* parent)
     for (const QString& id : std::as_const(ids_)) connectHost(id);
 }
 
-QList<QAction*> HyperVView::titleActions() const { return {addHost_}; }
+QList<QAction*> HyperVView::titleActions() const { return {addHost_, hideStopped_}; }
 
 HyperVView::Actions HyperVView::makeActions(QObject* owner, const Target& target)
 {
@@ -419,11 +420,14 @@ void HyperVView::rebuild()
         const auto found = hosts_.find(id);
         if (found == hosts_.end()) continue;
         const HyperVHost* host = found->second;
+        const bool hide = hideStopped_->isChecked();
         QString state, hint;
         switch (host->status()) {
         case Status::Connecting: state = tr("connecting…"); break;
         case Status::Connected:
             if (host->vms().empty()) hint = tr("No virtual machines");
+            else if (hide && std::none_of(host->vms().begin(), host->vms().end(), [](const Vm& vm) { return active(vm.state); }))
+                hint = tr("No running virtual machines");
             break;
         case Status::Unreachable:
             state = tr("not reachable");
@@ -457,6 +461,7 @@ void HyperVView::rebuild()
             item->setToolTip(0, tip);
         }
         for (const Vm& vm : host->vms()) {
+            if (hide && !active(vm.state)) continue;
             auto* item = new QTreeWidgetItem(parent, {QString::fromStdString(vm.name)}); // drawn by the delegate; the text for type-ahead
             item->setData(0, Qt::UserRole, QString::fromStdString(vm.id));
             item->setData(0, HostRole, id);

@@ -62,5 +62,5 @@ private:
     QLabel* note_; // no hosts yet
     Folding* folding_;
     Actions actions_; // the selected row's
-    QAction *addHost_, *editHost_, *removeHost_;
+    QAction *addHost_, *editHost_, *removeHost_, *hideStopped_;
 };

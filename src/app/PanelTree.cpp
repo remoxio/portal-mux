@@ -2,6 +2,7 @@
 
 #include "app/Icons.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMenu>
@@ -130,6 +131,25 @@ void setUpPanels(QTreeView* view, PanelDelegate* delegate)
     view->setExpandsOnDoubleClick(false); // Qt's folds before the release, cutting the animation
     view->setAnimated(view->style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, view) > 0); // 0: KDE's animations set to instant
     view->installEventFilter(new InstantKeys(view));
+}
+
+QAction* hideStoppedAction(QObject* owner, QSettings* settings, const QString& key, std::function<void()> changed)
+{
+    auto* a = new QAction(QCoreApplication::translate("PanelTree", "Hide &Stopped VMs"), owner);
+    a->setCheckable(true);
+    a->setChecked(settings->value(key).toBool());
+    auto show = [a](bool on) {
+        a->setIcon(icons::lucide(on ? "eye-off" : "eye"));
+        a->setToolTip(on ? QCoreApplication::translate("PanelTree", "Show the stopped VMs too")
+                         : QCoreApplication::translate("PanelTree", "Hide the stopped VMs"));
+    };
+    show(a->isChecked());
+    QObject::connect(a, &QAction::toggled, owner, [settings, key, show, changed = std::move(changed)](bool on) {
+        settings->setValue(key, on);
+        show(on);
+        changed();
+    });
+    return a;
 }
 
 Folding::Folding(QTreeWidget* tree, QSettings* settings, QString key, int role)

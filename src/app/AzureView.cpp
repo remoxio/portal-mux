@@ -48,6 +48,11 @@ static QString powerText(const Vm& vm)
     return vm.power.empty() ? AzureView::tr("State unknown") : QString::fromStdString(vm.power);
 }
 
+static bool powered(const Vm& vm)
+{
+    return vm.power == "running" || vm.power == "starting" || vm.power == "stopping" || vm.power == "deallocating";
+}
+
 static std::string address(const Vm& vm) { return vm.publicIp.empty() ? vm.privateIp : vm.publicIp; }
 
 static QString accountName(const Account& a)
@@ -140,6 +145,7 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
     remove_ = make("trash", tr("Re&move Account"), [this] {
         if (AzureClient* c = selectedClient()) removeAccount(c);
     });
+    hideStopped_ = hideStoppedAction(this, settings_, QStringLiteral("hideStopped/azure"), [this] { rebuild(); });
     actions_ = makeActions(this, [this] { return std::pair(selectedClient(), selectedVm()); });
     const Actions& a = actions_;
     auto separator = [this] {
@@ -168,7 +174,7 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
     rebuild();
 }
 
-QList<QAction*> AzureView::titleActions() const { return {add_}; }
+QList<QAction*> AzureView::titleActions() const { return {add_, hideStopped_}; }
 
 AzureView::Actions AzureView::makeActions(QObject* owner, const Target& target)
 {
@@ -419,18 +425,21 @@ void AzureView::rebuild()
             hint->setToolTip(0, tip);
         }
         if (client->problem() != Problem::None || client->signingIn()) continue;
+        const bool hide = hideStopped_->isChecked();
         for (const azure::Subscription& s : client->subscriptions()) {
-            const auto count = std::count_if(client->vms().begin(), client->vms().end(), [&](const Vm& vm) {
-                return QString::fromStdString(vm.subscription).compare(QString::fromStdString(s.id), Qt::CaseInsensitive) == 0;
-            });
+            auto in = [&](const Vm& vm) { return QString::fromStdString(vm.subscription).compare(QString::fromStdString(s.id), Qt::CaseInsensitive) == 0; };
+            const auto count = std::count_if(client->vms().begin(), client->vms().end(), in);
+            const auto on = std::count_if(client->vms().begin(), client->vms().end(), [&](const Vm& vm) { return in(vm) && powered(vm); });
             const bool enabled = s.state == "Enabled";
             auto* subscription = new QTreeWidgetItem(account, {QString::fromStdString(s.name)});
             subscription->setData(0, KeyRole, QStringLiteral("subscription:%1/%2").arg(id, QString::fromStdString(s.id)));
             subscription->setData(0, RowRole, QVariant::fromValue(GuestRow{"key-round", enabled, nullptr, {}, QString::fromStdString(s.name),
-                                                                           enabled ? tr("%n VM(s)", nullptr, int(count)) : QString::fromStdString(s.state), {}, false}));
+                                                                           !enabled ? QString::fromStdString(s.state)
+                                                                           : hide    ? tr("%1 of %n VM(s) running", nullptr, int(count)).arg(on)
+                                                                                     : tr("%n VM(s)", nullptr, int(count)), {}, false}));
             subscription->setToolTip(0, tr("Subscription %1 · %2").arg(QString::fromStdString(s.id), QString::fromStdString(s.state)));
             for (const Vm& vm : client->vms()) {
-                if (QString::fromStdString(vm.subscription).compare(QString::fromStdString(s.id), Qt::CaseInsensitive) != 0) continue;
+                if (!in(vm) || (hide && !powered(vm))) continue;
                 const bool running = vm.power == "running", busy = vm.power == "starting" || vm.power == "stopping" || vm.power == "deallocating";
                 auto* row = new QTreeWidgetItem(subscription, {QString::fromStdString(vm.name)});
                 row->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(vm.key()));

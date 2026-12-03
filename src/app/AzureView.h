@@ -66,6 +66,6 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *signIn_, *refresh_, *edit_, *remove_;
+    QAction *add_, *signIn_, *refresh_, *edit_, *remove_, *hideStopped_;
     int following_ = 0; // open tabs: poll while the view is hidden too
 };
