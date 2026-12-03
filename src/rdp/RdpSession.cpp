@@ -1089,6 +1089,9 @@ bool RdpSession::reconnect(std::stop_token stop, bool always)
     if (stop.stop_requested() ||
         (!always && (!connection_.flag("autoReconnect") || (info != ERRINFO_SUCCESS && info != ERRINFO_GRAPHICS_SUBSYSTEM_FAILED))))
         return false;
+    disp_ = nullptr; // goes with the connection; channelDisconnected's reset is only queued
+    dispReady_ = false;
+    sentScale_ = 0; // dispCaps sends the layout again: the server may keep the old scale
     listener_.onStateChanged(SessionState::Connecting);
     std::mutex mutex;
     std::condition_variable_any stopped;
@@ -1096,10 +1099,7 @@ bool RdpSession::reconnect(std::stop_token stop, bool always)
         std::unique_lock lock(mutex);
         if (attempt > 0 && stopped.wait_for(lock, stop, std::chrono::seconds(2), [] { return false; })) return false;
         if (stop.stop_requested()) return false;
-        if (freerdp_reconnect(context_->instance)) {
-            sentScale_ = 0; // the layout again once its channel is back: the server may keep the old scale
-            return true;
-        }
+        if (freerdp_reconnect(context_->instance)) return true;
         switch (freerdp_get_last_error(context_)) { // server said no: retrying won't help
         case FREERDP_ERROR_CONNECT_CANCELLED:
         case FREERDP_ERROR_AUTHENTICATION_FAILED:
