@@ -176,7 +176,6 @@ private:
     QWidget* sideEdge_ = nullptr;
     QWidget* header_ = nullptr;
     QToolButton* headerClose_ = nullptr;
-    QWidget* headerGap_ = nullptr; // above the scroll bar
     bool headerActive_ = false;
     QString title_;
     int sideWidth_ = 280;

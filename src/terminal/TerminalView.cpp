@@ -27,6 +27,7 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QStandardPaths>
+#include <QStyleOptionViewItem>
 #include <QTimer>
 #include <QToolButton>
 #include <QUrl>
@@ -378,10 +379,10 @@ void TerminalView::setHeader(bool closable, bool active)
         headerClose_->resize(headerClose_->sizeHint());
         connect(headerClose_, &QToolButton::clicked, this, &TerminalView::closeRequested);
         header_->setFixedHeight(headerClose_->height() + 4); // as high as the files panel's buttons
-        headerGap_ = new QWidget;
-        headerGap_->installEventFilter(this);
-        headerGap_->setFixedHeight(header_->height());
-        addScrollBarWidget(headerGap_, Qt::AlignTop);
+        auto* gap = new QWidget; // under the header: the scroll bar starts below it
+        gap->setFixedHeight(header_->height());
+        addScrollBarWidget(gap, Qt::AlignTop);
+        verticalScrollBar()->parentWidget()->installEventFilter(this); // raised later, it would take the header's clicks
         header_->show();
         placeSidePanel();
     }
@@ -404,8 +405,9 @@ void TerminalView::placeSidePanel()
     }
     if (header_) {
         const int left = shown ? r.left() + width + 5 : r.left();
-        header_->setGeometry(left, r.top(), viewport()->geometry().right() + 1 - left, top);
+        header_->setGeometry(left, r.top(), r.right() + 1 - left, top);
         headerClose_->move(header_->width() - headerClose_->width() - 2, 2);
+        header_->raise();
     }
     if (!resizeQueued_) { // once the layout settles: a split passes this pane through tiny sizes, which would reach the server
         resizeQueued_ = true;
@@ -917,18 +919,26 @@ bool TerminalView::eventFilter(QObject* watched, QEvent* event)
             return true;
         }
     }
-    if ((watched == header_ || watched == headerGap_) && event->type() == QEvent::Paint) { // the title centred, like a dialog's
-        auto* w = static_cast<QWidget*>(watched);
-        QPainter p(w);
-        p.fillRect(w->rect(), palette().window());
+    if (header_ && event->type() == QEvent::ZOrderChange && watched == verticalScrollBar()->parentWidget()) header_->raise();
+    if (watched == header_ && event->type() == QEvent::Paint) { // the title centred, like a dialog's
+        QPainter p(header_);
+        p.fillRect(header_->rect(), palette().window());
         QColor line = palette().color(QPalette::WindowText);
         line.setAlphaF(0.2);
-        p.fillRect(0, w->height() - 1, w->width(), 1, line);
-        if (w == headerGap_) return true;
-        if (headerActive_ && headerClose_->isEnabled()) look::paintSelection(&p, QRectF(header_->rect()).adjusted(1, 1, -1, -2), palette(), 6);
+        p.fillRect(0, header_->height() - 1, header_->width(), 1, line);
+        const bool active = headerActive_ && headerClose_->isEnabled();
+        if (active) { // as the files list's selected row
+            QStyleOptionViewItem o;
+            o.initFrom(header_);
+            o.rect = header_->rect().adjusted(2, 2, -2, -3);
+            o.state = (o.state | QStyle::State_Selected) & ~QStyle::State_Active; // its look while it doesn't have the focus
+            o.showDecorationSelected = true;
+            o.viewItemPosition = QStyleOptionViewItem::OnlyOne;
+            style()->drawPrimitive(QStyle::PE_PanelItemViewItem, &o, &p, header_);
+        }
         const int side = headerClose_->width() + 4;
         const QRect box = header_->rect().adjusted(side, 0, -side, 0);
-        p.setPen(palette().color(QPalette::WindowText));
+        p.setPen(active ? palette().color(QPalette::Inactive, QPalette::HighlightedText) : palette().color(QPalette::WindowText));
         const QString title = title_.isEmpty() ? property("address").toString() : title_;
         p.drawText(box, Qt::AlignCenter, p.fontMetrics().elidedText(title, Qt::ElideRight, box.width()));
         return true;
