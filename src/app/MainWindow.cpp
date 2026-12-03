@@ -2307,6 +2307,10 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
             connect(split, &SplitView::pagesChanged, split, headers);
             connect(split, &SplitView::currentChanged, split, headers);
             headers();
+            connect(split, &SplitView::currentChanged, split, [split] { // what the other pane's shell changed there
+                if (auto* t = qobject_cast<TerminalView*>(split->current()); t && t->sidePanelShown())
+                    if (auto* files = qobject_cast<SftpView*>(t->sidePanel())) files->refreshFollowing();
+            });
             connect(split, &SplitView::currentChanged, this, [this] {
                 updateSessionActions();
                 updateStatusInfo();

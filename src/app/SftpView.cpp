@@ -449,6 +449,11 @@ void SftpView::followTitle(const QString& title)
     if (!path.isEmpty() && QDir::cleanPath(path) != path_) open(path);
 }
 
+void SftpView::refreshFollowing()
+{
+    if (follow_ && follow_->isChecked() && started_ && !path_.isEmpty()) open(path_);
+}
+
 bool SftpView::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == list_->viewport() && (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove)) {
