@@ -22,6 +22,7 @@ public:
 signals:
     void currentChanged();
     void emptied(); // the last page closed
+    void pagesChanged();
 
 private:
     void watch(QWidget* page);

@@ -2301,6 +2301,12 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
             for (const char* p : {"protocol", "address"}) split->setProperty(p, terminal->property(p));
             split->setProperty("connectionId", QString::fromStdString(c.id));
             connect(split, &SplitView::emptied, split, &QObject::deleteLater);
+            auto headers = [split] {
+                for (auto* t : split->findChildren<TerminalView*>()) t->setHeader(split->count() > 1, t == split->current());
+            };
+            connect(split, &SplitView::pagesChanged, split, headers);
+            connect(split, &SplitView::currentChanged, split, headers);
+            headers();
             connect(split, &SplitView::currentChanged, this, [this] {
                 updateSessionActions();
                 updateStatusInfo();

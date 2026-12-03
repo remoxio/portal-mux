@@ -39,9 +39,11 @@ void SplitView::watch(QWidget* page)
         QMetaObject::invokeMethod(this, [this] { // once its splitter has let go of it
             tidy();
             if (QWidget* c = current()) c->setFocus();
+            emit pagesChanged();
             emit currentChanged();
         }, Qt::QueuedConnection);
     });
+    emit pagesChanged();
 }
 
 void SplitView::split(QWidget* beside, QWidget* page, Qt::Orientation orientation)

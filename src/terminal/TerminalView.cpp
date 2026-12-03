@@ -86,7 +86,10 @@ struct TerminalView::Callbacks {
         case VTERM_PROP_TITLE:
             if (value->string.initial) v->titlePart_.clear();
             v->titlePart_.append(value->string.str, value->string.len);
-            if (value->string.final) emit v->titleChanged(QString::fromUtf8(v->titlePart_));
+            if (!value->string.final) break;
+            v->title_ = QString::fromUtf8(v->titlePart_);
+            if (v->header_) v->header_->update();
+            emit v->titleChanged(v->title_);
             break;
         default: break;
         }
@@ -201,6 +204,17 @@ TerminalView::TerminalView(QWidget* parent)
     connect(directoryCheck_, &QTimer::timeout, this, [this] {
         const QString dir = session_ ? QString::fromStdString(session_->directory()) : QString();
         if (!dir.isEmpty() && dir != directory_) emit directoryChanged(directory_ = dir);
+    });
+
+    dragScroll_ = new QTimer(this);
+    dragScroll_->setInterval(50);
+    connect(dragScroll_, &QTimer::timeout, this, [this] {
+        const int y = dragAt_.y(), h = viewport()->height();
+        const int beyond = y < 0 ? y : y >= h ? y - h + 1 : 0;
+        if (!selecting_ || !beyond) return dragScroll_->stop();
+        verticalScrollBar()->setValue(verticalScrollBar()->value() + beyond / cellH_ + (beyond < 0 ? -1 : 1)); // faster further out
+        selEnd_ = posAt(dragAt_);
+        viewport()->update();
     });
 
     setFocusPolicy(Qt::StrongFocus);
@@ -352,16 +366,46 @@ void TerminalView::setSidePanelShown(bool on)
     if (!on && side_->isAncestorOf(QApplication::focusWidget())) setFocus();
 }
 
+void TerminalView::setHeader(bool closable, bool active)
+{
+    if (!header_) {
+        header_ = new QWidget(this);
+        header_->installEventFilter(this);
+        headerClose_ = new QToolButton(header_);
+        headerClose_->setIcon(icons::lucide("x"));
+        headerClose_->setToolTip(tr("Close this terminal"));
+        headerClose_->setAutoRaise(true);
+        headerClose_->resize(headerClose_->sizeHint());
+        connect(headerClose_, &QToolButton::clicked, this, &TerminalView::closeRequested);
+        header_->setFixedHeight(headerClose_->height() + 4); // as high as the files panel's buttons
+        auto* gap = new QWidget; // the header's colour above the scroll bar
+        gap->setAutoFillBackground(true);
+        gap->setFixedHeight(header_->height());
+        addScrollBarWidget(gap, Qt::AlignTop);
+        header_->show();
+        placeSidePanel();
+    }
+    headerClose_->setEnabled(closable);
+    headerActive_ = active;
+    header_->update();
+}
+
 void TerminalView::placeSidePanel()
 {
     const bool shown = sidePanelShown();
     const int width = std::clamp(sideWidth_, 160, std::max(160, this->width() / 2));
-    setViewportMargins(shown ? width + 5 : 0, 0, 0, 0); // 5: the edge to drag
+    const int top = header_ ? header_->height() : 0;
+    setViewportMargins(shown ? width + 5 : 0, top, 0, 0); // 5: the edge to drag
     if (sideEdge_) sideEdge_->setVisible(shown);
+    const QRect r = contentsRect();
     if (shown) {
-        const QRect r = contentsRect();
         side_->setGeometry(r.left(), r.top(), width, r.height());
         sideEdge_->setGeometry(r.left() + width, r.top(), 5, r.height());
+    }
+    if (header_) {
+        const int left = shown ? r.left() + width + 5 : r.left();
+        header_->setGeometry(left, r.top(), viewport()->geometry().right() + 1 - left, top);
+        headerClose_->move(header_->width() - headerClose_->width() - 2, 2);
     }
     if (!resizeQueued_) { // once the layout settles: a split passes this pane through tiny sizes, which would reach the server
         resizeQueued_ = true;
@@ -703,8 +747,14 @@ void TerminalView::mousePressEvent(QMouseEvent* event)
 void TerminalView::mouseMoveEvent(QMouseEvent* event)
 {
     if (selecting_) {
-        selEnd_ = posAt(event->position().toPoint());
+        dragAt_ = event->position().toPoint();
+        selEnd_ = posAt(dragAt_);
         viewport()->update();
+        if (dragAt_.y() < 0 || dragAt_.y() >= viewport()->height()) {
+            if (!dragScroll_->isActive()) dragScroll_->start();
+        } else {
+            dragScroll_->stop();
+        }
     } else if (mouseMode_ != VTERM_PROP_MOUSE_NONE) {
         mouseToProgram(event->position(), event->modifiers()); // libvterm sends moves only to programs that asked
     }
@@ -715,6 +765,7 @@ void TerminalView::mouseReleaseEvent(QMouseEvent* event)
 {
     if (selecting_ && event->button() == Qt::LeftButton) {
         selecting_ = false;
+        dragScroll_->stop();
         const QString text = selectedText();
         if (!text.isEmpty() && QApplication::clipboard()->supportsSelection())
             QApplication::clipboard()->setText(text, QClipboard::Selection);
@@ -865,6 +916,16 @@ bool TerminalView::eventFilter(QObject* watched, QEvent* event)
             p.fillRect(QRect(2, 0, 1, sideEdge_->height()), palette().mid());
             return true;
         }
+    }
+    if (watched == header_ && event->type() == QEvent::Paint) { // the title centred, like a dialog's
+        QPainter p(header_);
+        p.fillRect(header_->rect(), palette().window());
+        const int side = headerClose_->width() + 4;
+        const QRect box = header_->rect().adjusted(side, 0, -side, 0);
+        p.setPen(palette().color(!headerClose_->isEnabled() ? QPalette::WindowText : headerActive_ ? QPalette::Highlight : QPalette::PlaceholderText));
+        const QString title = title_.isEmpty() ? property("address").toString() : title_;
+        p.drawText(box, Qt::AlignCenter, p.fontMetrics().elidedText(title, Qt::ElideRight, box.width()));
+        return true;
     }
     if (watched == findText_ && event->type() == QEvent::KeyPress) {
         const auto* key = static_cast<QKeyEvent*>(event);

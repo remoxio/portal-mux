@@ -19,6 +19,7 @@ class QFile;
 class QLabel;
 class QLineEdit;
 class QTimer;
+class QToolButton;
 
 // Terminal widget on libvterm; mouse-aware programs get clicks, Shift+mouse selects.
 class TerminalView : public QAbstractScrollArea, public rdc::TerminalListener {
@@ -48,6 +49,7 @@ public:
     QWidget* sidePanel() const { return side_; }
     void setSidePanelShown(bool on);
     bool sidePanelShown() const { return side_ && !side_->isHidden(); }
+    void setHeader(bool closable, bool active); // a title bar with a close button, for a pane of a split
     std::string takeTypedPassword(); // what the login prompt was answered with, once
     void paste(const QString& text);
     void typeKey(int key, Qt::KeyboardModifiers m, const QString& text); // as if pressed here
@@ -166,10 +168,16 @@ private:
     long long promptLine_ = -1; // checkPrompt()'s last
     QString directory_;
     QTimer* directoryCheck_; // once output settles
+    QTimer* dragScroll_;     // while a selection is dragged past the top or bottom
+    QPoint dragAt_;
     QString prompt_;
     std::string clipPart_;  // OSC 52, decoded
     QPointer<QWidget> side_;
     QWidget* sideEdge_ = nullptr;
+    QWidget* header_ = nullptr;
+    QToolButton* headerClose_ = nullptr;
+    bool headerActive_ = false;
+    QString title_;
     int sideWidth_ = 280;
     std::string typedPassword_; // written by the worker before it reports Connected
     QWidget* findBar_ = nullptr;
