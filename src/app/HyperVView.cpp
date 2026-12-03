@@ -338,14 +338,14 @@ void HyperVView::addHost()
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Add Hyper-V Host"));
     auto* server = new QComboBox;
-    server->setPlaceholderText(tr("Choose an SSH server"));
-    server->setSizeAdjustPolicy(QComboBox::AdjustToContents); // starts empty
+    server->setSizeAdjustPolicy(QComboBox::AdjustToContents); // refilled after New SSH Server…
     SshServersRefill fill = [&](const QString& select, const std::vector<SshServer>& servers) {
         server->clear();
         for (const SshServer& s : servers)
             if (!ids_.contains(s.id)) server->addItem(icons::lucide("server"), s.name + QStringLiteral("  (") + s.address() + QLatin1Char(')'), s.id);
         offerNewSshServer(server, fill);
-        server->setCurrentIndex(server->findData(select));
+        const int chosen = server->findData(select);
+        server->setCurrentIndex(chosen >= 0 ? chosen : 0); // else the first server, or New SSH Server… while there is none
     };
     fill({}, loadSshServers(settings_));
     auto* form = new QFormLayout;
