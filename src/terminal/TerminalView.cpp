@@ -378,10 +378,10 @@ void TerminalView::setHeader(bool closable, bool active)
         headerClose_->resize(headerClose_->sizeHint());
         connect(headerClose_, &QToolButton::clicked, this, &TerminalView::closeRequested);
         header_->setFixedHeight(headerClose_->height() + 4); // as high as the files panel's buttons
-        auto* gap = new QWidget; // the header's colour above the scroll bar
-        gap->setAutoFillBackground(true);
-        gap->setFixedHeight(header_->height());
-        addScrollBarWidget(gap, Qt::AlignTop);
+        headerGap_ = new QWidget;
+        headerGap_->installEventFilter(this);
+        headerGap_->setFixedHeight(header_->height());
+        addScrollBarWidget(headerGap_, Qt::AlignTop);
         header_->show();
         placeSidePanel();
     }
@@ -917,12 +917,18 @@ bool TerminalView::eventFilter(QObject* watched, QEvent* event)
             return true;
         }
     }
-    if (watched == header_ && event->type() == QEvent::Paint) { // the title centred, like a dialog's
-        QPainter p(header_);
-        p.fillRect(header_->rect(), palette().window());
+    if ((watched == header_ || watched == headerGap_) && event->type() == QEvent::Paint) { // the title centred, like a dialog's
+        auto* w = static_cast<QWidget*>(watched);
+        QPainter p(w);
+        p.fillRect(w->rect(), palette().window());
+        QColor line = palette().color(QPalette::WindowText);
+        line.setAlphaF(0.2);
+        p.fillRect(0, w->height() - 1, w->width(), 1, line);
+        if (w == headerGap_) return true;
+        if (headerActive_ && headerClose_->isEnabled()) look::paintSelection(&p, QRectF(header_->rect()).adjusted(1, 1, -1, -2), palette(), 6);
         const int side = headerClose_->width() + 4;
         const QRect box = header_->rect().adjusted(side, 0, -side, 0);
-        p.setPen(palette().color(!headerClose_->isEnabled() ? QPalette::WindowText : headerActive_ ? QPalette::Highlight : QPalette::PlaceholderText));
+        p.setPen(palette().color(QPalette::WindowText));
         const QString title = title_.isEmpty() ? property("address").toString() : title_;
         p.drawText(box, Qt::AlignCenter, p.fontMetrics().elidedText(title, Qt::ElideRight, box.width()));
         return true;

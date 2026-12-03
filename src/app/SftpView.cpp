@@ -46,6 +46,7 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
 {
     pathEdit_ = new QLineEdit;
     QAbstractButton *up, *refresh, *uploadButton, *downloadButton;
+    QToolButton* hiddenButton = nullptr;
     if (panel) { // icons, the path under them
         auto button = [](const char* icon, const QString& tip) {
             auto* b = new QToolButton;
@@ -58,6 +59,8 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
         refresh = button("refresh-cw", tr("Refresh"));
         uploadButton = button("upload", tr("Upload… (or drop files on the list)"));
         downloadButton = button("download", tr("Download the selection…"));
+        hiddenButton = button("eye-off", tr("Hidden files (Ctrl+H)"));
+        hiddenButton->setCheckable(true);
         follow_ = button("terminal", tr("Follow the terminal's folder"));
         follow_->setCheckable(true);
         follow_->setChecked(true);
@@ -89,7 +92,7 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
         layout->setContentsMargins(4, 2, 0, 2);
         layout->setSpacing(2);
         bar->setSpacing(0);
-        for (QAbstractButton* b : {up, refresh, uploadButton, downloadButton}) bar->addWidget(b);
+        for (QAbstractButton* b : {up, refresh, uploadButton, downloadButton, static_cast<QAbstractButton*>(hiddenButton)}) bar->addWidget(b);
         bar->addStretch();
         bar->addWidget(follow_);
         layout->addLayout(bar);
@@ -139,6 +142,14 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
     }, QKeySequence(Qt::CTRL | Qt::Key_H));
     hidden_->setCheckable(true);
     hidden_->setChecked(settings_->value(QStringLiteral("files/showHidden"), true).toBool());
+    if (hiddenButton) {
+        hiddenButton->setChecked(hidden_->isChecked());
+        connect(hiddenButton, &QToolButton::clicked, this, [this, hiddenButton] {
+            hidden_->trigger();
+            hiddenButton->setChecked(hidden_->isChecked()); // unchanged while disconnected
+        });
+        connect(hidden_, &QAction::toggled, hiddenButton, &QToolButton::setChecked);
+    }
     list_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
         updateActions();
@@ -296,7 +307,8 @@ void SftpView::open(const QString& path, const QString& select, const QString& m
                 if (name == keep) list_->setCurrentItem(item, 0, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
             }
             updateActions();
-            setBusy(message.isEmpty() ? tr("%n item(s)", nullptr, int(entries.size())) : message);
+            const int shown = list_->topLevelItemCount() - (clean != QLatin1String("/")); // not "..", nor the hidden ones
+            setBusy(message.isEmpty() ? tr("%n item(s)", nullptr, shown) : message);
         });
     });
 }
