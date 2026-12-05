@@ -732,6 +732,19 @@ static void vtermResizeTests()
     vterm_state_get_cursorpos(vterm_obtain_state(vt), &at);
     assert(at.row >= 0 && at.row < 18 && at.col >= 0 && at.col < 55);
     vterm_free(vt);
+
+    vt = vterm_new(24, 80); // the cursor's wrapped line fits, but not with the lines under it
+    screen = vterm_obtain_screen(vt);
+    vterm_screen_enable_reflow(screen, true);
+    vterm_screen_reset(screen, 1);
+    const std::string wrapped(200, 'y');
+    vterm_input_write(vt, wrapped.data(), wrapped.size());
+    for (int i = 0; i < 7; ++i) vterm_input_write(vt, "\r\nbelow", 7);
+    vterm_input_write(vt, "\x1b[3;41H", 7);
+    resizeVterm(vt, 8, 80);
+    vterm_state_get_cursorpos(vterm_obtain_state(vt), &at);
+    assert(at.row >= 0 && at.row < 8);
+    vterm_free(vt);
 }
 
 int main()
