@@ -2835,7 +2835,6 @@ void MainWindow::addSessionTab(QWidget* page, const QString& name, const QString
 
 void MainWindow::updateActiveList()
 {
-    static const char* const order[] = {"RDP", "VNC", "SPICE", "SSH", "SFTP", "Telnet", "Serial", "Terminal", "Android", "Moonlight", "Test"};
     if (keepActiveList_) { // only the current tab changed, by a press in it
         if (QTreeWidgetItem* item = active_->currentItem()) item->setIcon(0, tabs_->tabIcon(tabs_->currentIndex()));
         return fillSessionsMenu();
@@ -2843,12 +2842,10 @@ void MainWindow::updateActiveList()
     const QSignalBlocker block(active_);
     const Rebuild quiet(active_);
     active_->clear();
-    std::map<int, QTreeWidgetItem*> groups;
+    std::map<QString, QTreeWidgetItem*> groups; // alphabetical
     auto groupOf = [&](QWidget* page) {
         const QString protocol = page->property("protocol").toString();
-        const int rank = int(std::find_if(std::begin(order), std::end(order), [&](const char* p) { return protocol == QLatin1String(p); }) -
-                             std::begin(order));
-        QTreeWidgetItem*& group = groups[rank];
+        QTreeWidgetItem*& group = groups[protocol.toLower()];
         if (!group) {
             group = new QTreeWidgetItem({protocol});
             group->setIcon(0, protocolIcon(protocol));
@@ -2873,7 +2870,7 @@ void MainWindow::updateActiveList()
         item->setData(0, WindowRole, QVariant::fromValue<QObject*>(window));
         item->setFlags(item->flags() & ~(Qt::ItemIsDropEnabled | Qt::ItemIsDragEnabled));
     }
-    for (auto& [rank, group] : groups) {
+    for (auto& [name, group] : groups) {
         group->setText(0, QStringLiteral("%1 (%2)").arg(group->text(0)).arg(group->childCount()));
         active_->addTopLevelItem(group);
         sessionsFolding_->apply(group);
