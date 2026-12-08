@@ -85,6 +85,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSaveFile>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QSettings>
 #include <QSlider>
@@ -717,6 +718,9 @@ MainWindow::MainWindow(QWidget* parent)
     active_ = new QTreeWidget;
     active_->setHeaderHidden(true);
     active_->setContextMenuPolicy(Qt::CustomContextMenu);
+    active_->setDragDropMode(QAbstractItemView::InternalMove); // a session within its group; the drop is ours (eventFilter)
+    active_->invisibleRootItem()->setFlags(active_->invisibleRootItem()->flags() & ~Qt::ItemIsDropEnabled);
+    active_->viewport()->installEventFilter(this);
     for (QTreeWidget* page : {tree_, active_}) {
         page->setFrameShape(QFrame::NoFrame);
         page->setItemDelegate(new ElidingDelegate(page));
@@ -909,7 +913,9 @@ MainWindow::MainWindow(QWidget* parent)
         filter_->selectAll();
     });
     connect(active_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* item) {
-        if (item && item->data(0, IdRole).isValid()) tabs_->setCurrentIndex(item->data(0, IdRole).toInt());
+        if (!item || !item->data(0, IdRole).isValid()) return;
+        const QScopedValueRollback keep(keepActiveList_, true);
+        tabs_->setCurrentIndex(item->data(0, IdRole).toInt());
     });
     connect(active_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
         DetachedWindow* window = detachedOf(item);
@@ -1587,6 +1593,26 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         if (event->type() == QEvent::Drop) {
             QTimer::singleShot(0, this, [this, id = c->id, group] { moveToGroup(id, group); }); // not while the view handles the drop
         }
+        return true;
+    }
+    if (active_ && watched == active_->viewport() && (event->type() == QEvent::DragMove || event->type() == QEvent::Drop)) {
+        auto* drop = static_cast<QDropEvent*>(event);
+        const QPoint at = drop->position().toPoint();
+        const QTreeWidgetItem* from = drop->source() == active_ ? active_->currentItem() : nullptr;
+        const QTreeWidgetItem* to = active_->itemAt(at);
+        if (!from || !to || to == from || to->parent() != from->parent() || !from->data(0, IdRole).isValid() || !to->data(0, IdRole).isValid()) {
+            drop->ignore();
+            return true;
+        }
+        if (event->type() == QEvent::DragMove) return false; // the view shows where it goes
+        const int a = from->data(0, IdRole).toInt(), b = to->data(0, IdRole).toInt();
+        const bool below = at.y() >= active_->visualItemRect(to).center().y();
+        const int index = b + below - (a < b);
+        drop->setDropAction(Qt::IgnoreAction); // the view would move the row itself
+        drop->accept();
+        QTimer::singleShot(0, this, [this, a, index] { // not while the view handles the drop
+            if (a < tabs_->count() && index < tabs_->count()) tabs_->tabBar()->moveTab(a, index);
+        });
         return true;
     }
     // set before the window has its size: QSplitter would spread it
@@ -2810,6 +2836,10 @@ void MainWindow::addSessionTab(QWidget* page, const QString& name, const QString
 void MainWindow::updateActiveList()
 {
     static const char* const order[] = {"RDP", "VNC", "SPICE", "SSH", "SFTP", "Telnet", "Serial", "Terminal", "Android", "Moonlight", "Test"};
+    if (keepActiveList_) { // only the current tab changed, by a press in it
+        if (QTreeWidgetItem* item = active_->currentItem()) item->setIcon(0, tabs_->tabIcon(tabs_->currentIndex()));
+        return fillSessionsMenu();
+    }
     const QSignalBlocker block(active_);
     const Rebuild quiet(active_);
     active_->clear();
@@ -2822,7 +2852,7 @@ void MainWindow::updateActiveList()
         if (!group) {
             group = new QTreeWidgetItem({protocol});
             group->setIcon(0, protocolIcon(protocol));
-            group->setFlags(Qt::ItemIsEnabled);
+            group->setFlags(Qt::ItemIsEnabled | Qt::ItemIsDropEnabled); // between its sessions
             group->setData(0, FoldRole, protocol);
         }
         return group;
@@ -2832,6 +2862,7 @@ void MainWindow::updateActiveList()
         item->setIcon(0, tabs_->tabIcon(i));
         item->setToolTip(0, tabs_->tabToolTip(i));
         item->setData(0, IdRole, i);
+        item->setFlags(item->flags() & ~Qt::ItemIsDropEnabled);
         if (i == tabs_->currentIndex()) active_->setCurrentItem(item);
     }
     for (QWidget* top : QApplication::topLevelWidgets()) {
@@ -2840,6 +2871,7 @@ void MainWindow::updateActiveList()
         auto* item = new QTreeWidgetItem(groupOf(window->page()), {tr("%1 (detached)").arg(window->title)});
         item->setToolTip(0, window->toolTip);
         item->setData(0, WindowRole, QVariant::fromValue<QObject*>(window));
+        item->setFlags(item->flags() & ~(Qt::ItemIsDropEnabled | Qt::ItemIsDragEnabled));
     }
     for (auto& [rank, group] : groups) {
         group->setText(0, QStringLiteral("%1 (%2)").arg(group->text(0)).arg(group->childCount()));
@@ -3242,21 +3274,25 @@ void MainWindow::fillSessionsMenu()
         a->setChecked(current);
         connect(a, &QAction::triggered, this, show);
     };
-    for (int i = 0; i < tabs_->count(); ++i)
-        add(tabs_->widget(i), tabs_->tabText(i), i == tabs_->currentIndex(), [this, page = QPointer<QWidget>(tabs_->widget(i))] {
-            if (!page) return;
-            tabs_->setCurrentIndex(tabs_->indexOf(page));
-            if (auto* view = page->findChild<RemoteView*>()) view->setFocus();
-            else page->setFocus();
-        });
-    for (QWidget* top : QApplication::topLevelWidgets())
-        if (auto* window = dynamic_cast<DetachedWindow*>(top); window && window->page())
-            add(window->page(), tr("%1 (detached)").arg(window->title), false, [window = QPointer<DetachedWindow>(window)] {
-                if (!window || !window->page()) return;
-                window->raise();
-                window->activateWindow();
-                window->page()->setFocus();
-            });
+    for (int g = 0; g < active_->topLevelItemCount(); ++g) // in the Sessions panel's order
+        for (int j = 0; j < active_->topLevelItem(g)->childCount(); ++j) {
+            const QTreeWidgetItem* item = active_->topLevelItem(g)->child(j);
+            const int i = item->data(0, IdRole).isValid() ? item->data(0, IdRole).toInt() : -1;
+            if (auto* window = detachedOf(item); window && window->page())
+                add(window->page(), tr("%1 (detached)").arg(window->title), false, [window = QPointer<DetachedWindow>(window)] {
+                    if (!window || !window->page()) return;
+                    window->raise();
+                    window->activateWindow();
+                    window->page()->setFocus();
+                });
+            else if (tabs_->widget(i))
+                add(tabs_->widget(i), tabs_->tabText(i), i == tabs_->currentIndex(), [this, page = QPointer<QWidget>(tabs_->widget(i))] {
+                    if (!page) return;
+                    tabs_->setCurrentIndex(tabs_->indexOf(page));
+                    if (auto* view = page->findChild<RemoteView*>()) view->setFocus();
+                    else page->setFocus();
+                });
+        }
     if (sessionsMenu_->isEmpty()) sessionsMenu_->addAction(tr("No sessions"))->setEnabled(false);
 }
 

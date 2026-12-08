@@ -177,6 +177,7 @@ private:
     QLineEdit* filter_;
     QTreeWidget* active_;
     Folding *treeFolding_, *sessionsFolding_;
+    bool keepActiveList_ = false; // a press in it switched the tab: rebuilt, it couldn't start a drag
     SessionTabs* tabs_;
     QAction *editAction_, *duplicateAction_, *deleteAction_, *connectAction_, *sftpAction_, *newGroupAction_;
     QAction *moveUpAction_, *moveDownAction_, *moveToAction_;
