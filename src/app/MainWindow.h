@@ -40,6 +40,7 @@ class VmConsole;
 class VmView;
 class QListWidget;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 // Connection tree left, session tabs right.
 class Gamepads;
@@ -143,6 +144,9 @@ private:
     std::string knownHostsFile() const;
     void addSessionTab(QWidget* page, const QString& name, const QString& toolTip, int at = -1);
     void updateActiveList();
+    const QTreeWidgetItem* sessionNeighbour(bool up) const; // the selected session's, in its group
+    void updateSessionMoves();
+    void sortSessions(); // the selected group's, by name
     void updateWindowTitle();
     void updateStatusInfo();
     void closeTab(int index);
@@ -176,6 +180,7 @@ private:
     QTreeWidget* tree_ = nullptr;
     QLineEdit* filter_;
     QTreeWidget* active_;
+    QAction *sessionUp_, *sessionDown_, *sessionSort_;
     Folding *treeFolding_, *sessionsFolding_;
     bool keepActiveList_ = false; // a press in it switched the tab: rebuilt, it couldn't start a drag
     SessionTabs* tabs_;

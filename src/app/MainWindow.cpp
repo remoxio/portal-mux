@@ -52,6 +52,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QClipboard>
+#include <QCollator>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCheckBox>
@@ -337,6 +338,14 @@ static SplitView* splitOf(const QWidget* widget)
     for (QWidget* w = widget ? widget->parentWidget() : nullptr; w; w = w->parentWidget())
         if (auto* split = qobject_cast<SplitView*>(w)) return split;
     return nullptr;
+}
+
+static void swapTabs(QTabBar* bar, int i, int j) // the tabs between them keep their places
+{
+    if (i > j) std::swap(i, j);
+    if (i == j) return;
+    bar->moveTab(j, i);
+    bar->moveTab(i + 1, j);
 }
 
 static DetachedWindow* detachedOf(const QTreeWidgetItem* item) // only if it still exists
@@ -721,6 +730,15 @@ MainWindow::MainWindow(QWidget* parent)
     active_->setDragDropMode(QAbstractItemView::InternalMove); // a session within its group; the drop is ours (eventFilter)
     active_->invisibleRootItem()->setFlags(active_->invisibleRootItem()->flags() & ~Qt::ItemIsDropEnabled);
     active_->viewport()->installEventFilter(this);
+    sessionUp_ = new QAction(icons::lucide("arrow-up"), tr("Move &Up"), this);
+    sessionDown_ = new QAction(icons::lucide("arrow-down"), tr("Move Do&wn"), this);
+    sessionSort_ = new QAction(icons::lucide("arrow-down-a-z"), tr("&Sort by Name"), this);
+    for (QAction* step : {sessionUp_, sessionDown_})
+        connect(step, &QAction::triggered, this, [this, up = step == sessionUp_] {
+            if (const QTreeWidgetItem* next = sessionNeighbour(up))
+                swapTabs(tabs_->tabBar(), active_->currentItem()->data(0, IdRole).toInt(), next->data(0, IdRole).toInt());
+        });
+    connect(sessionSort_, &QAction::triggered, this, &MainWindow::sortSessions);
     for (QTreeWidget* page : {tree_, active_}) {
         page->setFrameShape(QFrame::NoFrame);
         page->setItemDelegate(new ElidingDelegate(page));
@@ -803,7 +821,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(azure_, &AzureView::connectRequested, this, [this](const Connection& c) { openSession(c); });
     connect(azure_, &AzureView::message, this, [this](const QString& text) { status_->showMessage(text, 8000); });
     addView("azure", icons::brand("azure-line"), tr("Azure"), azure_, azure_->titleActions(), tr("Show &Azure"));
-    addView("active", icons::lucide("panels-top-left"), tr("Sessions"), active_, {});
+    addView("active", icons::lucide("panels-top-left"), tr("Sessions"), active_, {sessionUp_, sessionDown_, sessionSort_});
     sidebarSeparator_ = new QAction(activityBar_);
     sidebarSeparator_->setSeparator(true);
     sidebarSettings_ = new QAction(icons::lucide("settings"), tr("&Settings…"), activityBar_);
@@ -917,6 +935,7 @@ MainWindow::MainWindow(QWidget* parent)
         const QScopedValueRollback keep(keepActiveList_, true);
         tabs_->setCurrentIndex(item->data(0, IdRole).toInt());
     });
+    connect(active_, &QTreeWidget::currentItemChanged, this, &MainWindow::updateSessionMoves);
     connect(active_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
         DetachedWindow* window = detachedOf(item);
         if (!window && !item->data(0, IdRole).isValid()) return;
@@ -1598,20 +1617,22 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     if (active_ && watched == active_->viewport() && (event->type() == QEvent::DragMove || event->type() == QEvent::Drop)) {
         auto* drop = static_cast<QDropEvent*>(event);
         const QPoint at = drop->position().toPoint();
-        const QTreeWidgetItem* from = drop->source() == active_ ? active_->currentItem() : nullptr;
-        const QTreeWidgetItem* to = active_->itemAt(at);
+        QTreeWidgetItem* from = drop->source() == active_ ? active_->currentItem() : nullptr;
+        QTreeWidgetItem* to = active_->itemAt(at);
         if (!from || !to || to == from || to->parent() != from->parent() || !from->data(0, IdRole).isValid() || !to->data(0, IdRole).isValid()) {
             drop->ignore();
             return true;
         }
         if (event->type() == QEvent::DragMove) return false; // the view shows where it goes
-        const int a = from->data(0, IdRole).toInt(), b = to->data(0, IdRole).toInt();
-        const bool below = at.y() >= active_->visualItemRect(to).center().y();
-        const int index = b + below - (a < b);
+        const QTreeWidgetItem* group = from->parent();
+        std::vector<int> places; // its tabs, before its detached windows
+        for (int j = 0; j < group->childCount() && group->child(j)->data(0, IdRole).isValid(); ++j) places.push_back(group->child(j)->data(0, IdRole).toInt());
+        const int p = group->indexOfChild(from), t = group->indexOfChild(to);
+        const int q = t + (at.y() >= active_->visualItemRect(to).center().y()) - (p < t);
         drop->setDropAction(Qt::IgnoreAction); // the view would move the row itself
         drop->accept();
-        QTimer::singleShot(0, this, [this, a, index] { // not while the view handles the drop
-            if (a < tabs_->count() && index < tabs_->count()) tabs_->tabBar()->moveTab(a, index);
+        QTimer::singleShot(0, this, [this, places, p, q] { // not while the view handles the drop
+            for (int k = p; k != q; k += q > p ? 1 : -1) swapTabs(tabs_->tabBar(), places[k], places[k + (q > p ? 1 : -1)]);
         });
         return true;
     }
@@ -2849,7 +2870,7 @@ void MainWindow::updateActiveList()
         if (!group) {
             group = new QTreeWidgetItem({protocol});
             group->setIcon(0, protocolIcon(protocol));
-            group->setFlags(Qt::ItemIsEnabled | Qt::ItemIsDropEnabled); // between its sessions
+            group->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDropEnabled); // drops: between its sessions
             group->setData(0, FoldRole, protocol);
         }
         return group;
@@ -2879,7 +2900,48 @@ void MainWindow::updateActiveList()
         for (int j = 0; j < active_->topLevelItem(i)->childCount(); ++j)
             if (const QVariant id = active_->topLevelItem(i)->child(j)->data(0, IdRole); id.isValid() && id.toInt() == tabs_->currentIndex())
                 active_->setCurrentItem(active_->topLevelItem(i)->child(j)); // after adding: items outside the tree can't be current
+    updateSessionMoves();
     fillSessionsMenu(); // also for macOS's menu search, which doesn't open it
+}
+
+const QTreeWidgetItem* MainWindow::sessionNeighbour(bool up) const
+{
+    QTreeWidgetItem* item = active_->currentItem();
+    const QTreeWidgetItem* group = item ? item->parent() : nullptr;
+    if (!group || !item->data(0, IdRole).isValid()) return nullptr;
+    const QTreeWidgetItem* next = group->child(group->indexOfChild(item) + (up ? -1 : 1));
+    return next && next->data(0, IdRole).isValid() ? next : nullptr;
+}
+
+void MainWindow::updateSessionMoves()
+{
+    sessionUp_->setEnabled(sessionNeighbour(true));
+    sessionDown_->setEnabled(sessionNeighbour(false));
+    const QTreeWidgetItem* item = active_->currentItem();
+    sessionSort_->setEnabled(item && !item->parent() && item->childCount() > 1);
+}
+
+void MainWindow::sortSessions()
+{
+    const QTreeWidgetItem* group = active_->currentItem();
+    if (!group || group->parent()) return;
+    const QVariant id = group->data(0, FoldRole);
+    std::vector<int> places;
+    std::vector<QWidget*> pages;
+    for (int j = 0; j < group->childCount(); ++j)
+        if (const QVariant i = group->child(j)->data(0, IdRole); i.isValid()) {
+            places.push_back(i.toInt());
+            pages.push_back(tabs_->widget(i.toInt()));
+        }
+    QCollator collator;
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    collator.setNumericMode(true); // "Server 2" before "Server 10"
+    std::stable_sort(pages.begin(), pages.end(),
+                     [&](QWidget* a, QWidget* b) { return collator(tabs_->tabText(tabs_->indexOf(a)), tabs_->tabText(tabs_->indexOf(b))); });
+    for (size_t k = 0; k < pages.size(); ++k)
+        swapTabs(tabs_->tabBar(), places[k], tabs_->indexOf(pages[k]));
+    for (int g = 0; g < active_->topLevelItemCount(); ++g) // rebuilt: the group selected again
+        if (active_->topLevelItem(g)->data(0, FoldRole) == id) active_->setCurrentItem(active_->topLevelItem(g));
 }
 
 void MainWindow::updateStatusInfo()
