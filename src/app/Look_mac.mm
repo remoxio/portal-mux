@@ -513,6 +513,12 @@ void systemMenus(QMenu* windows, QMenu* help)
 {
     NSApp.windowsMenu = windows->toNSMenu();
     NSApp.helpMenu = help->toNSMenu();
+    // AppKit adds Enter Full Screen once more each time the main menu is set, as Qt does when another window becomes key
+    QObject::connect(windows, &QMenu::aboutToShow, windows, [menu = windows->toNSMenu()] {
+        bool seen = false;
+        for (NSMenuItem* item in [menu.itemArray copy])
+            if (item.action == @selector(toggleFullScreen:) && std::exchange(seen, true)) [menu removeItem:item];
+    });
 }
 
 } // namespace look
