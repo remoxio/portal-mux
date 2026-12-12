@@ -151,7 +151,10 @@ QString errorText(const QByteArray& json)
     return text;
 }
 
-QByteArray formBody(const QUrlQuery& query) { return query.query(QUrl::FullyEncoded).replace(QLatin1Char('+'), QLatin1String("%2B")).toUtf8(); }
+QByteArray formBody(const QUrlQuery& query)
+{
+    return query.query(QUrl::FullyEncoded).replace(QLatin1Char('+'), QLatin1String("%2B")).replace(QLatin1Char(';'), QLatin1String("%3B")).toUtf8();
+}
 
 static QJsonObject config(const QByteArray& json) { return data(json, nullptr).toObject(); }
 

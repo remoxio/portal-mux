@@ -221,7 +221,7 @@ class Api(http.server.BaseHTTPRequestHandler):
 
     def form(self):
         n = int(self.headers.get("Content-Length") or 0)
-        return dict(urllib.parse.parse_qsl(self.rfile.read(n).decode()))
+        return dict(urllib.parse.parse_qsl(self.rfile.read(n).decode().replace(";", "&")))  # as Proxmox's Perl URI: ";" splits too
 
     def do_GET(self):
         if not self.auth(False):

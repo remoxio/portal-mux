@@ -62,7 +62,7 @@ QByteArray termInput(const QByteArray& bytes);
 QByteArray termResize(int cols, int rows);
 bool usesSpice(const QByteArray& statusJson); // GET …/status/current
 QString errorText(const QByteArray& json);
-QByteArray formBody(const QUrlQuery& query); // as Proxmox reads a form: "+" is a space there
+QByteArray formBody(const QUrlQuery& query); // as Proxmox reads a form: "+" is a space there, ";" splits as "&"
 
 // GET …/config (pending changes applied); node: its limits
 std::optional<VmSettings> guestSettings(const QByteArray& configJson, bool container, const Node& node, QString* error);

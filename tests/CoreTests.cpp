@@ -615,6 +615,9 @@ static void proxmoxTests()
     QUrlQuery form;
     form.addQueryItem("password", "a+b c&d");
     assert(proxmox::formBody(form) == "password=a%2Bb%20c%26d");
+    QUrlQuery boot;
+    boot.addQueryItem("boot", "order=ide2;scsi0");
+    assert(proxmox::formBody(boot) == "boot=order%3Dide2%3Bscsi0");
 
     QString digest;
     const auto all = proxmox::configRows(R"({"data":[{"key":"digest","value":"abc"},{"key":"cores","value":2,"pending":4},
