@@ -1,5 +1,6 @@
 #include "app/ProxmoxEditor.h"
 #include "app/ProxmoxClient.h"
+#include "app/ProxmoxConfigDialog.h"
 #include "app/VmSettingsDialog.h"
 
 #include <QCoreApplication>
@@ -106,6 +107,13 @@ void editSnapshots(ProxmoxClient* client, const Guest& guest, QWidget* parent)
         }, done);
     };
     auto* dialog = new VmSnapshotsDialog(QString::fromStdString(guest.name), running, list, run, parent);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->open();
+}
+
+void editConfig(ProxmoxClient* client, const Guest& guest, bool options, QWidget* parent)
+{
+    auto* dialog = new ProxmoxConfigDialog(client, guest, options, parent);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();
 }

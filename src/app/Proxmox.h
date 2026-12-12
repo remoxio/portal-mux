@@ -75,4 +75,29 @@ std::vector<VmSnapshot> parseSnapshots(const QByteArray& json); // GET …/snaps
 // GET /nodes/{node}/tasks/{upid}/status: false while it runs; error: why it failed
 bool taskEnded(const QByteArray& json, QString* error);
 
+// GET …/pending: each config key with what waits for the next start
+struct ConfigRow {
+    QString key, value, pending;
+    bool hasValue = false, hasPending = false, deleting = false;
+    QString shown() const { return hasPending ? pending : value; }
+};
+std::vector<ConfigRow> configRows(const QByteArray& json, QString* digest);
+// the web UI's Hardware or Options rows, in its order; Options adds the usual ones not set
+std::vector<ConfigRow> pageRows(const std::vector<ConfigRow>& rows, bool container, bool options);
+bool isDisk(const ConfigRow& row);                                                      // a disk, not a CD/DVD drive
+QString freeKey(const std::vector<ConfigRow>& rows, const QString& prefix, int count); // empty if all are taken
+// a property string, "virtio=BC:24:11:0:0:1,bridge=vmbr0,firewall=1": in order, a bare item with an empty name
+using Props = QList<std::pair<QString, QString>>;
+Props splitProps(const QString& text);
+QString joinProps(const Props& props);
+QString prop(const Props& props, const QString& name);
+void setProp(Props& props, const QString& name, const QString& value); // empty removes it
+QStringList bridgeNames(const QByteArray& json);                       // GET /nodes/{node}/network?type=any_bridge
+struct Storage {
+    QString name, type;
+    long long avail = 0;
+};
+std::vector<Storage> parseStorages(const QByteArray& json);                                        // GET /nodes/{node}/storage
+QString newDisk(const Storage& storage, int gib, const QString& mountPath); // a VM's disk, or a container's mount point
+
 } // namespace proxmox

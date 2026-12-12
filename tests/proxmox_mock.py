@@ -51,14 +51,25 @@ GUESTS = {  # vmid: guest; "spice": its display is SPICE
 }
 NODES = {"pve1": "online", "pve2": "online"}
 CONFIGS = {  # a VM's changes wait for its next start while it runs, as Proxmox's without hotplug
-    100: {"sockets": 1, "cores": 4, "memory": "8192", "scsi0": "local-lvm:vm-100-disk-0,size=64G", "ide2": "local:iso/Win11_24H2.iso,media=cdrom",
-          "boot": "order=scsi0;ide2;net0", "net0": "virtio=BC:24:11:00:01:00,bridge=vmbr0"},
-    101: {"sockets": 2, "cores": 1, "memory": "current=2048", "virtio0": "local-lvm:vm-101-disk-0,size=16G", "ide2": "none,media=cdrom", "boot": "cdn"},
+    100: {"name": "win11", "sockets": 1, "cores": 4, "memory": "8192", "scsi0": "local-lvm:vm-100-disk-0,size=64G", "ide2": "local:iso/Win11_24H2.iso,media=cdrom",
+          "boot": "order=scsi0;ide2;net0", "net0": "virtio=BC:24:11:00:01:00,bridge=vmbr0", "scsihw": "virtio-scsi-single", "bios": "ovmf",
+          "efidisk0": "local-lvm:vm-100-disk-1,efitype=4m,size=4M", "ostype": "win11", "onboot": 1, "agent": "1", "description": "Windows 11\nfor tests"},
+    101: {"name": "debian", "sockets": 2, "cores": 1, "memory": "current=2048", "virtio0": "local-lvm:vm-101-disk-0,size=16G", "ide2": "none,media=cdrom",
+          "boot": "cdn", "net0": "e1000=BC:24:11:00:01:01,bridge=vmbr0,firewall=1"},
     102: {"cores": 2, "memory": 2048, "scsi0": "local-lvm:base-102-disk-0,size=8G", "template": 1},
     110: {"cores": 2, "memory": 4096, "sata0": "local-lvm:vm-110-disk-0,size=32G", "boot": "order=sata0"},
-    200: {"cores": 2, "memory": 1024, "swap": 512, "rootfs": "local-lvm:subvol-200-disk-0,size=8G", "hostname": "nginx"},
+    200: {"cores": 2, "memory": 1024, "swap": 512, "rootfs": "local-lvm:subvol-200-disk-0,size=8G", "hostname": "nginx", "ostype": "debian",
+          "unprivileged": 1, "net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:02:00,ip=dhcp,type=veth"},
 }
 PENDING = {}  # vmid: {key: value}
+PENDING_DELETE = {}  # vmid: {key}
+COLD = {"sockets", "cores", "memory", "boot", "cpu", "bios", "machine", "vga", "scsihw"}  # wait for a running VM's next start, as without hotplug
+DRIVE = re.compile(r"(ide|sata|scsi|virtio|mp)\d+|rootfs|efidisk0|tpmstate0")
+KEY = re.compile(r"(name|hostname|description|onboot|startup|ostype|boot|tablet|hotplug|acpi|kvm|freeze|localtime|agent|protection|tags|"
+                 r"memory|balloon|swap|sockets|cores|cpu|cpulimit|cpuunits|numa|bios|vga|machine|scsihw|console|tty|cmode|features|"
+                 r"(ide|sata|scsi|virtio|net|usb|serial|unused|mp)\d+|rootfs|efidisk0|tpmstate0)")
+BRIDGES = ["vmbr0", "vmbr1"]
+STORAGES = [dict(storage="local", type="dir", content="iso,vztmpl,images", avail=80 << 30), dict(storage="local-lvm", type="lvmthin", content="images,rootdir", avail=200 << 30)]
 SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
 CURRENT = {100: "before-update"}
 ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
@@ -67,7 +78,77 @@ lock = threading.Lock()
 
 
 def digest(vmid):
-    return hashlib.sha1(json.dumps([CONFIGS[vmid], PENDING.get(vmid)], sort_keys=True).encode()).hexdigest()  # the whole file, as Proxmox's
+    return hashlib.sha1(json.dumps([CONFIGS[vmid], PENDING.get(vmid), sorted(PENDING_DELETE.get(vmid, ()))], sort_keys=True).encode()).hexdigest()  # the whole file
+
+
+def volume(value):
+    return value.split(",")[0]
+
+
+def remove(vmid, key):
+    """Deletes a key now: a disk becomes an unused one, an unused one is gone."""
+    config = CONFIGS[vmid]
+    value = config.pop(key, None)
+    if value and DRIVE.fullmatch(key) and "media=cdrom" not in value:
+        n = next(i for i in range(256) if f"unused{i}" not in config)
+        config[f"unused{n}"] = volume(value)
+
+
+def allocate(vmid, key, value, kind):
+    """"local-lvm:8,format=qcow2" makes a disk; "virtio,bridge=…" gets an address."""
+    if (DRIVE.fullmatch(key) or key.startswith("unused")) and (m := re.fullmatch(r"([\w-]+):(\d+)((,.*)?)", value)):
+        storage, size, rest = m[1], m[2], ",".join(x for x in m[3].split(",") if x and not x.startswith("format="))
+        used = " ".join(map(str, CONFIGS[vmid].values())) + " ".join(map(str, PENDING.get(vmid, {}).values()))
+        n = next(i for i in range(256) if f"disk-{i}" not in used)
+        name = f"{vmid}/vm-{vmid}-disk-{n}.qcow2" if storage == "local" else f"vm-{vmid}-disk-{n}"
+        return f"{storage}:{name}" + ("," + rest if rest else "") + f",size={size}G"
+    if key.startswith("net"):
+        mac = "BC:24:11:%02X:%02X:%02X" % tuple(random.randrange(256) for _ in range(3))
+        first = value.split(",")[0]
+        if kind == "qemu" and "=" not in first:
+            return first + "=" + mac + value[len(first):]
+        if kind == "lxc" and "hwaddr=" not in value:
+            return value + ",hwaddr=" + mac
+    return value
+
+
+def update(vmid, g, form):
+    """PUT/POST …/config: None, or (status, message, errors)."""
+    if form.pop("digest", digest(vmid)) != digest(vmid):
+        return 500, "detected modified configuration - file changed by other user? Try again.\n", None
+    config, pending, dels = CONFIGS[vmid], PENDING.setdefault(vmid, {}), PENDING_DELETE.setdefault(vmid, set())
+    reverts = [k for k in form.pop("revert", "").split(",") if k]
+    deletes = [k for k in form.pop("delete", "").split(",") if k]
+    bad = {k: "property is not defined in schema and the schema does not allow additional properties" for k in form if not KEY.fullmatch(k)}
+    if bad:
+        return 400, None, bad
+    merged = {**config, **pending, **form}
+    if int(merged.get("sockets", 1)) * int(merged.get("cores", 1)) > 8:
+        return 500, "MAX 8 vcpus allowed per VM on this node\n", None
+    if "memory" in form and form["memory"].isdigit() and int(form["memory"]) < 16:
+        return 400, None, {"memory": "value must have a minimum value of 16"}
+    cold = g["status"] == "running" and g["type"] == "qemu"
+    for k in reverts:
+        pending.pop(k, None)
+        dels.discard(k)
+    for k in deletes:
+        if k in pending and k not in config:
+            pending.pop(k)
+        elif cold and (k in COLD or DRIVE.fullmatch(k) or k.startswith("net")):
+            dels.add(k)
+        else:
+            remove(vmid, k)
+    for k, v in form.items():
+        v = allocate(vmid, k, v, g["type"])
+        if cold and k in COLD:
+            pending[k] = v
+        else:
+            config[k] = v
+    used = {volume(v) for k, v in config.items() if DRIVE.fullmatch(k)}
+    for k in [k for k in config if k.startswith("unused") and config[k] in used]:
+        del config[k]  # attached again
+    print("config:", vmid, "set", form, "delete", deletes, "revert", reverts, flush=True)
+    return None
 
 
 def task(node, vmid, kind, exitstatus="OK"):
@@ -165,7 +246,12 @@ class Api(http.server.BaseHTTPRequestHandler):
                 running = time.time() < ends
                 return self.reply(200, {"status": "running" if running else "stopped", **({} if running else {"exitstatus": exitstatus})})
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "storage":
-            return self.reply(200, [{"storage": name, "content": "iso", "enabled": 1, "active": 1} for name in ISOS])
+            content = dict(urllib.parse.parse_qsl(url.query)).get("content", "iso")
+            if content == "iso":
+                return self.reply(200, [{"storage": name, "content": "iso", "enabled": 1, "active": 1} for name in ISOS])
+            return self.reply(200, [dict(s, enabled=1, active=1) for s in STORAGES if content in s["content"].split(",")])
+        if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "network":
+            return self.reply(200, [{"iface": b, "type": "bridge", "active": 1} for b in BRIDGES])
         if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
             return self.reply(200, [{"volid": v, "content": "iso", "format": "iso", "size": 1 << 30} for v in ISOS.get(parts[6], [])])
         if len(parts) == 8 and parts[3] == "nodes" and parts[7] in ("config", "pending", "snapshot"):
@@ -174,13 +260,15 @@ class Api(http.server.BaseHTTPRequestHandler):
                 g = GUESTS.get(vmid)
                 if not g or g["node"] != parts[4] or g["type"] != parts[5]:
                     return self.reply(500, message=f"Configuration file 'nodes/{parts[4]}/{parts[5]}-server/{vmid}.conf' does not exist\n")
-                config, pending = CONFIGS[vmid], PENDING.get(vmid, {})
+                config, pending, dels = CONFIGS[vmid], PENDING.get(vmid, {}), PENDING_DELETE.get(vmid, set())
                 if parts[7] == "config":
-                    return self.reply(200, {**config, **pending, "digest": digest(vmid)})
-                if parts[7] == "pending":
-                    keys = sorted(set(config) | set(pending))
-                    return self.reply(200, [{"key": k, **({"value": config[k]} if k in config else {}), **({"pending": pending[k]} if k in pending else {})}
-                                            for k in keys])
+                    return self.reply(200, {**{k: v for k, v in config.items() if k not in dels}, **pending, "digest": digest(vmid)})
+                if parts[7] == "pending":  # as Proxmox's config_with_pending_array
+                    items = [{"key": k, "value": v, **({"pending": pending[k]} if k in pending else {}), **({"delete": 1} if k in dels else {})}
+                             for k, v in config.items()]
+                    items += [{"key": k, "pending": v} for k, v in pending.items() if k not in config]
+                    items += [{"key": k, "delete": 1} for k in dels if k not in config and k not in pending]
+                    return self.reply(200, items + [{"key": "digest", "value": digest(vmid)}])
                 snaps = [dict(s, **({"parent": SNAPSHOTS[vmid][i - 1]["name"]} if i else {})) for i, s in enumerate(SNAPSHOTS.get(vmid, []))]
                 return self.reply(200, snaps + [{"name": "current", "description": "You are here!", **({"parent": CURRENT[vmid]} if CURRENT.get(vmid) else {}),
                                                  **({"running": 1} if g["status"] == "running" else {})}])
@@ -333,6 +421,8 @@ class Api(http.server.BaseHTTPRequestHandler):
                     if action == "start":
                         g["status"] = "running"
                         CONFIGS[vmid].update(PENDING.pop(vmid, {}))
+                        for k in PENDING_DELETE.pop(vmid, set()):
+                            remove(vmid, k)
                     elif action in ("stop", "shutdown"):
                         g["status"] = "stopped"
                     elif action not in ("reboot", "reset", "suspend", "resume"):
@@ -359,6 +449,11 @@ class Api(http.server.BaseHTTPRequestHandler):
                     snaps.append(dict(name=name, snaptime=int(time.time()), vmstate=int(form.get("vmstate") == "1"), description=form.get("description", "")))
                     CURRENT[vmid] = name
                     return self.reply(200, task(node, vmid, "qmsnapshot"))
+                if parts[7] == "config" and len(parts) == 8 and kind == "qemu":
+                    failed = update(vmid, g, form)
+                    if failed:
+                        return self.reply(failed[0], message=failed[1], reason="Parameter verification failed." if failed[2] else None, errors=failed[2])
+                    return self.reply(200, task(node, vmid, "qmconfig"))
                 if parts[7] == "vncproxy":
                     if g["status"] != "running":
                         return self.reply(500, message=f"CT {vmid} not running\n" if kind == "lxc" else f"VM {vmid} not running\n")
@@ -390,27 +485,30 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
-        if len(parts) != 8 or parts[3] != "nodes" or parts[7] != "config":
+        if len(parts) != 8 or parts[3] != "nodes" or parts[7] not in ("config", "resize"):
             return self.reply(501, reason=f"Method 'PUT {self.path}' not implemented")
         with lock:
             vmid = int(parts[6])
             g = GUESTS.get(vmid)
             if not g or g["node"] != parts[4] or g["type"] != parts[5]:
                 return self.reply(500, message=f"VM {vmid} does not exist\n")
-            if form.pop("digest", digest(vmid)) != digest(vmid):
-                return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")
-            config = {**CONFIGS[vmid], **PENDING.get(vmid, {}), **form}
-            cpus = int(config.get("sockets", 1)) * int(config.get("cores", 1))
-            if cpus > 8:
-                return self.reply(500, message=f"MAX 8 vcpus allowed per VM on this node\n")
-            if "memory" in form and int(form["memory"]) < 16:
-                return self.reply(400, reason="Parameter verification failed.", errors={"memory": "value must have a minimum value of 16"})
-            for key, value in form.items():
-                if g["status"] == "running" and g["type"] == "qemu" and key in ("sockets", "cores", "memory", "boot"):
-                    PENDING.setdefault(vmid, {})[key] = value
-                else:
-                    CONFIGS[vmid][key] = value
-            print("config:", vmid, form, flush=True)
+            if parts[7] == "resize":
+                if form.pop("digest", digest(vmid)) != digest(vmid):
+                    return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")
+                key, value = form.get("disk", ""), CONFIGS[vmid].get(form.get("disk", ""))
+                if not value or not DRIVE.fullmatch(key):
+                    return self.reply(500, message=f"disk '{key}' does not exist\n")
+                if "media=cdrom" in value:
+                    return self.reply(500, message="you can't resize a cdrom\n")
+                m, grow = re.search(r"size=(\d+)G", value), re.fullmatch(r"\+(\d+)G", form.get("size", ""))
+                if not grow:
+                    return self.reply(400, reason="Parameter verification failed.", errors={"size": "value does not match the regex pattern"})
+                CONFIGS[vmid][key] = re.sub(r"size=\d+G", f"size={int(m[1]) + int(grow[1])}G", value) if m else value + f",size={grow[1]}G"
+                print("resize:", vmid, key, form["size"], flush=True)
+                return self.reply(200, task(parts[4], vmid, "resize"))
+            failed = update(vmid, g, form)
+            if failed:
+                return self.reply(failed[0], message=failed[1], reason="Parameter verification failed." if failed[2] else None, errors=failed[2])
             return self.reply(200, None)
 
     def do_DELETE(self):

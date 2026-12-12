@@ -10,5 +10,6 @@ namespace proxmox {
 
 void editSettings(ProxmoxClient* client, const Guest& guest, QWidget* parent);
 void editSnapshots(ProxmoxClient* client, const Guest& guest, QWidget* parent);
+void editConfig(ProxmoxClient* client, const Guest& guest, bool options, QWidget* parent); // as the web UI's Hardware or Options
 
 } // namespace proxmox

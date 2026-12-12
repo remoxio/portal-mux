@@ -150,7 +150,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         return s;
     };
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
-             {a.console, a.settings, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot, separator(), a.stop, a.reset},
+             {a.console, a.settings, a.hardware, a.options, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot, separator(), a.stop, a.reset},
              {web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedGuest()) return actions_.console->trigger();
@@ -201,6 +201,10 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.resume = make("play", tr("Res&ume"), control("resume"));
     a.settings = make("settings", tr("Se&ttings…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editSettings(client, g, this); });
     a.settings->setToolTip(tr("Processors, memory and its CD/DVD; a container's swap"));
+    a.hardware = make("cpu", tr("&Hardware…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, false, this); });
+    a.hardware->setToolTip(tr("Its disks, network devices and the rest, as the web interface's Hardware"));
+    a.options = make("sliders-vertical", tr("&Options…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, true, this); });
+    a.options->setToolTip(tr("Its name, start at boot, protection and the rest, as the web interface's Options"));
     a.snapshots = make("rotate-ccw-clock", tr("S&napshots…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editSnapshots(client, g, this); });
     a.snapshots->setToolTip(tr("Take one, go back to one, delete them"));
     return a;
@@ -254,7 +258,7 @@ VmConsole* ProxmoxView::console(const QString& key)
     const Actions a = makeActions(console, [this, key] { return find(key); });
     auto* separator = new QAction(console);
     separator->setSeparator(true);
-    console->addActions({a.start, a.suspend, a.resume, a.shutdown, a.reboot, a.stop, separator, a.settings, a.snapshots});
+    console->addActions({a.start, a.suspend, a.resume, a.shutdown, a.reboot, a.stop, separator, a.settings, a.hardware, a.options, a.snapshots});
     auto update = [this, a, key] { updateActions(a, find(key).second); };
     connect(client, &ProxmoxClient::resourcesChanged, console, update);
     update();
@@ -545,6 +549,8 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.suspend->setEnabled(running);
     a.resume->setEnabled(g && !stopped && !g->isTemplate); // paused shows as running
     a.settings->setEnabled(g.has_value());
+    a.hardware->setEnabled(g.has_value());
+    a.options->setEnabled(g.has_value());
     a.snapshots->setEnabled(g && !g->isTemplate);
 }
 

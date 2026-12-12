@@ -615,6 +615,40 @@ static void proxmoxTests()
     QUrlQuery form;
     form.addQueryItem("password", "a+b c&d");
     assert(proxmox::formBody(form) == "password=a%2Bb%20c%26d");
+
+    QString digest;
+    const auto all = proxmox::configRows(R"({"data":[{"key":"digest","value":"abc"},{"key":"cores","value":2,"pending":4},
+        {"key":"net0","value":"virtio=BC:24:11:00:00:01,bridge=vmbr0"},{"key":"scsi0","value":"local:105/vm-105-disk-0.qcow2,size=1G"},
+        {"key":"ide2","value":"none,media=cdrom"},{"key":"unused0","value":"local:105/vm-105-disk-1.qcow2","delete":1},{"key":"name","value":"t"},
+        {"key":"memory","value":"512"},{"key":"scsi1","pending":"local:2,format=qcow2"},{"key":"onboot","value":1},{"key":"parent","value":"s1"},
+        {"key":"scsihw","value":"virtio-scsi-single"},{"key":"net10","value":"e1000,bridge=vmbr1"}]})", &digest);
+    assert(digest == "abc" && all.size() == 12);
+    const auto hw = proxmox::pageRows(all, false, false);
+    QStringList keys;
+    for (const auto& r : hw) keys << r.key;
+    assert(keys.join(' ') == "memory cores scsihw ide2 scsi0 scsi1 net0 net10 unused0");
+    assert(hw[1].hasPending && hw[1].pending == "4" && hw[1].shown() == "4" && hw[8].deleting && !hw[5].hasValue);
+    assert(!proxmox::isDisk(hw[3]) && proxmox::isDisk(hw[4]) && proxmox::isDisk(hw[5]) && !proxmox::isDisk(hw[6]));
+    const auto opts = proxmox::pageRows(all, false, true);
+    assert(opts[0].key == "name" && opts[1].key == "onboot" && opts[1].value == "1" && opts[2].key == "startup" && !opts[2].hasValue);
+    assert(std::none_of(opts.begin(), opts.end(), [](const auto& r) { return r.key == "parent" || r.key == "cores" || r.key == "smbios"; }));
+    assert(proxmox::freeKey(all, "scsi", 31) == "scsi2" && proxmox::freeKey(all, "net", 32) == "net1" && proxmox::freeKey(all, "ide", 3) == "ide0");
+    assert(proxmox::freeKey(all, "scsi", 2).isEmpty());
+    auto props = proxmox::splitProps("virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1");
+    assert(props.size() == 3 && props[0].first == "virtio" && proxmox::prop(props, "bridge") == "vmbr0");
+    proxmox::setProp(props, "tag", "10");
+    proxmox::setProp(props, "firewall", "");
+    proxmox::setProp(props, "bridge", "vmbr1");
+    assert(proxmox::joinProps(props) == "virtio=BC:24:11:00:00:01,bridge=vmbr1,tag=10");
+    assert(proxmox::splitProps("e1000,bridge=vmbr0")[0] == std::pair(QString(), QString("e1000")));
+    const auto storages = proxmox::parseStorages(R"({"data":[{"storage":"zfs","type":"zfspool","avail":1073741824},{"storage":"local","type":"dir"}]})");
+    assert(storages.size() == 2 && storages[0].name == "local" && storages[1].avail == 1073741824);
+    assert(proxmox::newDisk(storages[0], 8, {}) == "local:8,format=qcow2" && proxmox::newDisk(storages[1], 8, {}) == "zfs:8");
+    assert(proxmox::newDisk(storages[1], 4, "/srv") == "zfs:4,mp=/srv");
+    assert(proxmox::bridgeNames(R"({"data":[{"iface":"vmbr1"},{"iface":"vmbr0"}]})") == QStringList({"vmbr0", "vmbr1"}));
+    const auto ctRows = proxmox::pageRows(proxmox::configRows(R"({"data":[{"key":"rootfs","value":"local:8"},{"key":"mp0","value":"local:1,mp=/a"},
+        {"key":"hostname","value":"c"},{"key":"swap","value":512},{"key":"memory","value":1024}]})", nullptr), true, false);
+    assert(ctRows.size() == 4 && ctRows[0].key == "memory" && ctRows[1].key == "swap" && ctRows[2].key == "rootfs" && proxmox::isDisk(ctRows[3]));
 }
 
 static void hypervTests()
