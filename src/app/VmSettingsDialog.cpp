@@ -73,18 +73,33 @@ VmSettingsDialog::VmSettingsDialog(const QString& name, VmSettings settings, App
     for (QWidget* w : {static_cast<QWidget*>(iso), static_cast<QWidget*>(browse), static_cast<QWidget*>(eject), static_cast<QWidget*>(cdFirst)})
         w->setEnabled(s.hasCd);
 
+    auto* swap = new QSpinBox;
+    swap->setRange(0, std::max(s.maxMemoryMiB, s.swapMiB));
+    swap->setSingleStep(512);
+    swap->setValue(s.swapMiB);
+    swap->setSuffix(tr(" MiB"));
+
     auto* form = new QFormLayout;
     form->addRow(tr("&Processors:"), cpus);
     form->addRow(tr("&Memory:"), memory);
-    QLabel* cdLabel = look::hintedRow(form, tr("&CD/DVD:"), cdRow,
-                                      s.hasCd ? tr("A disc image on the host, from its storage pools or a path. Leave empty for no disc.")
-                                              : tr("This machine has no CD/DVD drive."))
-                          .label;
-    cdLabel->setBuddy(iso);
-    form->addRow(QString(), cdFirst);
-    auto* note = new QLabel(tr("It is running: processors, memory and the boot order change at its next start; the disc changes now."));
+    if (s.container) {
+        form->addRow(tr("&Swap:"), swap);
+    } else {
+        QLabel* cdLabel = look::hintedRow(form, tr("&CD/DVD:"), cdRow,
+                                          s.hasCd ? tr("A disc image on the host, from its storage pools or a path. Leave empty for no disc.")
+                                                  : tr("This machine has no CD/DVD drive."))
+                              .label;
+        cdLabel->setBuddy(iso);
+        form->addRow(QString(), cdFirst);
+    }
+    QStringList notes;
+    if (s.running)
+        notes << (s.container ? tr("It is running: the changes apply at once.")
+                              : tr("It is running: processors, memory and the boot order change at its next start; the disc changes now."));
+    if (!s.pending.isEmpty()) notes << tr("Waiting for its next start: %1.").arg(s.pending.join(QStringLiteral(", ")));
+    auto* note = new QLabel(notes.join(QLatin1Char('\n')));
     note->setWordWrap(true);
-    note->setVisible(s.running);
+    note->setVisible(!notes.isEmpty());
 
     buttons_ = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons_, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -95,10 +110,11 @@ VmSettingsDialog::VmSettingsDialog(const QString& name, VmSettings settings, App
     layout->addStretch();
     layout->addWidget(buttons_);
 
-    read_ = [this, cpus, memory, iso, cdFirst] {
+    read_ = [this, cpus, memory, swap, iso, cdFirst] {
         VmSettings now = settings_;
         now.cpus = cpus->value();
         now.memoryMiB = memory->value();
+        now.swapMiB = swap->value();
         now.iso = iso->currentText().trimmed();
         now.cdFirst = cdFirst->isChecked();
         return now;
@@ -113,9 +129,13 @@ void VmSettingsDialog::addMore(const QString& text, std::function<void()> run)
 
 void VmSettingsDialog::accept()
 {
-    const QString error = apply_(read_());
-    if (error.isEmpty()) return QDialog::accept();
-    QMessageBox::warning(this, windowTitle(), error);
+    buttons_->setEnabled(false); // until it is applied, maybe over the network
+    apply_(read_(), [self = QPointer<VmSettingsDialog>(this)](const QString& error) {
+        if (!self) return;
+        self->buttons_->setEnabled(true);
+        if (error.isEmpty()) return self->QDialog::accept();
+        QMessageBox::warning(self, self->windowTitle(), error);
+    });
 }
 
 VmSnapshotsDialog::VmSnapshotsDialog(const QString& vmName, std::function<bool()> running, List list, Run run, QWidget* parent)
@@ -183,8 +203,13 @@ QString VmSnapshotsDialog::selectedName() const
 
 void VmSnapshotsDialog::reload(const QString& select)
 {
-    QString error;
-    const std::vector<VmSnapshot> snapshots = list_(error);
+    list_([self = QPointer<VmSnapshotsDialog>(this), select](std::vector<VmSnapshot> snapshots, const QString& error) {
+        if (self) self->fill(snapshots, error, select);
+    });
+}
+
+void VmSnapshotsDialog::fill(const std::vector<VmSnapshot>& snapshots, const QString& error, const QString& select)
+{
     tree_->clear();
     for (const VmSnapshot& s : snapshots) {
         auto* item = new QTreeWidgetItem(tree_, {s.name, QLocale().toString(s.created, QLocale::ShortFormat),

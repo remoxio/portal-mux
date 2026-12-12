@@ -46,6 +46,11 @@ public:
     void requestVnc(const proxmox::Guest& guest, std::function<void(QByteArray json)> done, Fail onFail);
     void requestTerminal(const proxmox::Guest& guest, std::function<void(QByteArray json)> done, Fail onFail);
     QNetworkRequest vncWebSocket(const proxmox::Guest& guest, int port, const QString& ticket) const;
+    // any API call; path: from "/nodes/…"
+    void call(const QByteArray& method, const QString& path, const QByteArray& form, std::function<void(QByteArray json)> done, Fail onFail);
+    // the task a call started (its answer: the task's ID) until it ends; error empty if it went well
+    void waitTask(const std::string& node, const QByteArray& startedJson, std::function<void(const QString& error)> done);
+    static QString guestPath(const proxmox::Guest& guest, const QString& rest); // "/nodes/<node>/<type>/<vmid>/<rest>"
     bool trusts(const QSslCertificate& certificate) const;
 
 signals:
@@ -59,6 +64,7 @@ private:
     void login(std::function<void()> then, Fail onFail);
     QNetworkRequest request(const QString& scheme, const QString& path, const QUrlQuery& query, bool write) const;
     void fail(Problem problem, const QString& message, const Fail& onFail = {});
+    void pollTask(const QString& path, std::function<void(const QString& error)> done);
 
     proxmox::Server server_;
     QString secret_;

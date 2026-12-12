@@ -615,7 +615,7 @@ void VmView::editSettings(LibvirtVms* host, const std::string& uuid)
     QString error;
     const std::optional<VmSettings> was = host->settings(uuid, error);
     if (!was) return (void)QMessageBox::warning(this, tr("Virtual machine"), tr("%1: %2").arg(name, error));
-    VmSettingsDialog dialog(name, *was, [&](const VmSettings& now) { return host->apply(uuid, *was, now); }, this);
+    VmSettingsDialog dialog(name, *was, [&](const VmSettings& now, VmSettingsDialog::Done done) { done(host->apply(uuid, *was, now)); }, this);
     if (const QString virtManager = QStandardPaths::findExecutable(QStringLiteral("virt-manager")); !virtManager.isEmpty())
         dialog.addMore(tr("More in virt-manager…"), [virtManager, uri = host->uri(), uuid] {
             QProcess::startDetached(virtManager, {QStringLiteral("--connect"), uri, QStringLiteral("--show-domain-editor"), QString::fromStdString(uuid)});
@@ -634,7 +634,10 @@ void VmView::editSnapshots(LibvirtVms* host, const std::string& uuid)
             const auto it = std::find_if(vms.begin(), vms.end(), [&](const Vm& v) { return v.uuid == uuid; });
             return it != vms.end() && (it->state == State::Running || it->state == State::Paused);
         },
-        [host, uuid](QString& error) { return host->snapshots(uuid, error); },
+        [host, uuid](auto done) {
+            QString error;
+            done(host->snapshots(uuid, error), error);
+        },
         [host, uuid](SnapshotOp op, const QString& name, VmSnapshotsDialog::Done done) { host->snapshot(uuid, op, name, std::move(done)); }, this);
     dialog.exec();
 }

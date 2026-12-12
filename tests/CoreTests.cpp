@@ -554,6 +554,67 @@ static void proxmoxTests()
     assert(proxmox::termResize(132, 43) == "1:132:43:");
     assert(proxmox::usesSpice(R"({"data":{"status":"running","spice":1}})") && proxmox::usesSpice(R"({"data":{"spice":true}})"));
     assert(!proxmox::usesSpice(R"({"data":{"status":"running"}})") && !proxmox::usesSpice("x"));
+
+    const proxmox::Node node{"pve1", true, 0, 8, 0, 32ll << 30, 0};
+    const QByteArray vm = R"({"data":{"sockets":2,"cores":2,"memory":"4096","digest":"abc","scsi0":"local-lvm:vm-101-disk-0,size=32G",
+        "sata1":"none,media=cdrom","ide2":"local:iso/debian-12.iso,media=cdrom","boot":"order=scsi0;ide2;net0","net0":"virtio=AA:BB,bridge=vmbr0"}})";
+    auto s = proxmox::guestSettings(vm, false, node, &error);
+    assert(s && s->cpus == 4 && s->memoryMiB == 4096 && s->maxCpus == 8 && s->maxMemoryMiB == 32768 && !s->cpusFixed);
+    assert(s->hasCd && s->iso == "local:iso/debian-12.iso" && !s->cdFirst); // ide2 before sata1
+    VmSettings now = *s;
+    assert(proxmox::settingsChange(vm, *s, now).isEmpty());
+    now.cpus = 5; // 2 sockets don't divide it: one socket
+    now.memoryMiB = 2048;
+    now.iso.clear();
+    now.cdFirst = true;
+    QUrlQuery change = proxmox::settingsChange(vm, *s, now);
+    assert(change.queryItemValue("sockets") == "1" && change.queryItemValue("cores") == "5" && change.queryItemValue("memory") == "2048");
+    assert(change.queryItemValue("ide2", QUrl::FullyDecoded) == "none,media=cdrom" && change.queryItemValue("digest") == "abc");
+    assert(change.queryItemValue("boot", QUrl::FullyDecoded) == "order=ide2;scsi0;net0");
+    now = *s;
+    now.cpus = 8; // divides: the sockets stay
+    change = proxmox::settingsChange(vm, *s, now);
+    assert(!change.hasQueryItem("sockets") && change.queryItemValue("cores") == "4");
+    const QByteArray legacy = R"({"data":{"cores":1,"memory":"current=1024","vcpus":1,"ide2":"cdrom,media=cdrom","boot":"cdn"}})";
+    s = proxmox::guestSettings(legacy, false, node, &error);
+    assert(s && s->cpus == 1 && s->memoryMiB == 1024 && s->cpusFixed && s->iso == "cdrom" && !s->cdFirst);
+    now = *s;
+    now.cdFirst = true;
+    assert(proxmox::settingsChange(legacy, *s, now).queryItemValue("boot", QUrl::FullyDecoded) == "legacy=dcn");
+    s = proxmox::guestSettings(R"({"data":{"memory":512,"boot":"legacy=dcn","ide0":"local:iso/a.iso,media=cdrom"}})", false, node, &error);
+    assert(s && s->cdFirst && s->cpus == 1);
+    now = *s;
+    now.cdFirst = false;
+    assert(proxmox::settingsChange(R"({"data":{"boot":"legacy=dcn","ide0":"x,media=cdrom"}})", *s, now).queryItemValue("boot", QUrl::FullyDecoded) == "legacy=cnd");
+    assert(!proxmox::guestSettings(R"({"data":{"memory":512}})", false, node, &error)->hasCd);
+    const QByteArray ct = R"({"data":{"memory":1024,"swap":256,"digest":"d1"}})";
+    s = proxmox::guestSettings(ct, true, node, &error);
+    assert(s && s->container && s->cpus == 8 && s->swapMiB == 256 && !s->hasCd); // no cores: all of the node's
+    now = *s;
+    now.swapMiB = 1024;
+    change = proxmox::settingsChange(ct, *s, now);
+    assert(change.queryItemValue("swap") == "1024" && !change.hasQueryItem("cores") && change.queryItemValue("digest") == "d1");
+    error.clear();
+    assert(!proxmox::guestSettings(R"({"data":null,"message":"VM 999 does not exist"})", false, node, &error) && error == "VM 999 does not exist");
+
+    assert(proxmox::pendingKeys(R"({"data":[{"key":"memory","value":2048,"pending":4096},{"key":"cores","value":2},{"key":"ide2","delete":1}]})") ==
+           QStringList({"memory", "ide2"}));
+    assert(proxmox::storageNames(R"({"data":[{"storage":"local"},{"storage":"nas"}]})") == QStringList({"local", "nas"}));
+    assert(proxmox::volumeIds(R"({"data":[{"volid":"local:iso/a.iso"},{"volid":"local:iso/b.iso"}]})") == QStringList({"local:iso/a.iso", "local:iso/b.iso"}));
+    const auto snaps = proxmox::parseSnapshots(R"({"data":[{"name":"current","parent":"second","running":1},
+        {"name":"second","snaptime":1700000200,"vmstate":1,"parent":"first","description":"after updates\n"},
+        {"name":"first","snaptime":1700000100}]})");
+    assert(snaps.size() == 2 && snaps[0].name == "first" && !snaps[0].current && !snaps[0].memory);
+    assert(snaps[1].name == "second" && snaps[1].current && snaps[1].memory && snaps[1].description == "after updates");
+    error.clear();
+    assert(!proxmox::taskEnded(R"({"data":{"status":"running"}})", &error) && error.isEmpty());
+    assert(proxmox::taskEnded(R"({"data":{"status":"stopped","exitstatus":"OK"}})", &error) && error.isEmpty());
+    assert(proxmox::taskEnded(R"({"data":{"status":"stopped","exitstatus":"WARNINGS: 1"}})", &error) && error.isEmpty());
+    assert(proxmox::taskEnded(R"({"data":{"status":"stopped","exitstatus":"snapshot feature is not available"}})", &error) &&
+           error == "snapshot feature is not available");
+    QUrlQuery form;
+    form.addQueryItem("password", "a+b c&d");
+    assert(proxmox::formBody(form) == "password=a%2Bb%20c%26d");
 }
 
 static void hypervTests()

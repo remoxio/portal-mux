@@ -95,8 +95,9 @@ QNetworkRequest ProxmoxClient::request(const QString& scheme, const QString& pat
     url.setScheme(scheme);
     url.setHost(QString::fromStdString(server_.host));
     url.setPort(server_.port);
-    url.setPath(QStringLiteral("/api2/json") + path);
-    url.setQuery(query);
+    const qsizetype mark = path.indexOf(QLatin1Char('?')); // a GET's parameters, in the path
+    url.setPath(QStringLiteral("/api2/json") + path.left(mark));
+    url.setQuery(mark < 0 ? query : QUrlQuery(path.mid(mark + 1)));
     QNetworkRequest request(url);
     request.setTransferTimeout(15000);
     if (proxmox::isApiToken(server_.user)) {
@@ -119,7 +120,7 @@ void ProxmoxClient::login(std::function<void()> then, Fail onFail)
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("username"), QString::fromStdString(server_.user));
     form.addQueryItem(QStringLiteral("password"), secret_);
-    send("POST", QStringLiteral("/access/ticket"), form.query(QUrl::FullyEncoded).toUtf8(), [this, then, onFail](const QByteArray& body) {
+    send("POST", QStringLiteral("/access/ticket"), proxmox::formBody(form), [this, then, onFail](const QByteArray& body) {
         const QJsonObject d = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toObject();
         if (d.contains(QLatin1String("NeedTFA"))) {
             rejected_ = true;
@@ -189,28 +190,27 @@ void ProxmoxClient::requestSpice(const Guest& guest, std::function<void(QByteArr
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("proxy"), QString::fromStdString(server_.host));
     const QString path = QStringLiteral("/nodes/%1/qemu/%2/spiceproxy").arg(QString::fromStdString(guest.node)).arg(guest.vmid);
-    send("POST", path, form.query(QUrl::FullyEncoded).toUtf8(), std::move(done), std::move(onFail));
+    send("POST", path, proxmox::formBody(form), std::move(done), std::move(onFail));
 }
 
-static QString guestPath(const Guest& guest, const char* rest)
+QString ProxmoxClient::guestPath(const Guest& guest, const QString& rest)
 {
-    return QStringLiteral("/nodes/%1/%2/%3/%4").arg(QString::fromStdString(guest.node), QString::fromStdString(guest.type)).arg(guest.vmid)
-        .arg(QLatin1String(rest));
+    return QStringLiteral("/nodes/%1/%2/%3/%4").arg(QString::fromStdString(guest.node), QString::fromStdString(guest.type)).arg(guest.vmid).arg(rest);
 }
 
 void ProxmoxClient::checkSpice(const Guest& guest, std::function<void(bool spice)> done, Fail onFail)
 {
-    send("GET", guestPath(guest, "status/current"), {}, [done](const QByteArray& body) { done(proxmox::usesSpice(body)); }, std::move(onFail));
+    send("GET", guestPath(guest, QStringLiteral("status/current")), {}, [done](const QByteArray& body) { done(proxmox::usesSpice(body)); }, std::move(onFail));
 }
 
 void ProxmoxClient::requestVnc(const Guest& guest, std::function<void(QByteArray json)> done, Fail onFail)
 {
-    send("POST", guestPath(guest, "vncproxy"), "websocket=1", std::move(done), std::move(onFail));
+    send("POST", guestPath(guest, QStringLiteral("vncproxy")), "websocket=1", std::move(done), std::move(onFail));
 }
 
 void ProxmoxClient::requestTerminal(const Guest& guest, std::function<void(QByteArray json)> done, Fail onFail)
 {
-    send("POST", guestPath(guest, "termproxy"), {}, std::move(done), std::move(onFail));
+    send("POST", guestPath(guest, QStringLiteral("termproxy")), {}, std::move(done), std::move(onFail));
 }
 
 QNetworkRequest ProxmoxClient::vncWebSocket(const Guest& guest, int port, const QString& ticket) const
@@ -218,5 +218,28 @@ QNetworkRequest ProxmoxClient::vncWebSocket(const Guest& guest, int port, const 
     QUrlQuery query;
     query.addQueryItem(QStringLiteral("port"), QString::number(port));
     query.addQueryItem(QStringLiteral("vncticket"), QString::fromLatin1(QUrl::toPercentEncoding(ticket)));
-    return request(QStringLiteral("wss"), guestPath(guest, "vncwebsocket"), query, false);
+    return request(QStringLiteral("wss"), guestPath(guest, QStringLiteral("vncwebsocket")), query, false);
+}
+
+void ProxmoxClient::call(const QByteArray& method, const QString& path, const QByteArray& form, std::function<void(QByteArray json)> done,
+                         Fail onFail)
+{
+    send(method, path, form, std::move(done), std::move(onFail));
+}
+
+void ProxmoxClient::waitTask(const std::string& node, const QByteArray& startedJson, std::function<void(const QString& error)> done)
+{
+    const QString upid = QJsonDocument::fromJson(startedJson).object().value(QLatin1String("data")).toString();
+    if (upid.isEmpty()) return done({}); // it was done at once
+    const QString path = QStringLiteral("/nodes/%1/tasks/%2/status").arg(QString::fromStdString(node), upid); // QUrl encodes it
+    QTimer::singleShot(500, this, [this, path, done] { pollTask(path, done); });
+}
+
+void ProxmoxClient::pollTask(const QString& path, std::function<void(const QString& error)> done)
+{
+    send("GET", path, {}, [this, path, done](const QByteArray& body) {
+        QString error;
+        if (proxmox::taskEnded(body, &error)) return done(error);
+        QTimer::singleShot(1000, this, [this, path, done] { pollTask(path, done); });
+    }, done);
 }

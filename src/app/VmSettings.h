@@ -13,6 +13,9 @@ struct VmSettings {
     bool hasCd = false;
     QString iso;              // empty: no disc
     bool cdFirst = false;     // boots from the CD/DVD before the disks
+    bool container = false;   // no disc; its swap instead, and changes apply at once
+    int swapMiB = 0;
+    QStringList pending;      // settings that wait for its next start
 
     // the host's, offered only
     int maxCpus = 1;

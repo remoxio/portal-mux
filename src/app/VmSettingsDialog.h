@@ -12,12 +12,13 @@ class QLabel;
 class QPushButton;
 class QTreeWidget;
 
-// Processors, memory and the CD/DVD of one VM; OK applies, and stays open on an error
+// Processors, memory and the CD/DVD of one VM (a container's swap); OK applies, and stays open on an error
 class VmSettingsDialog : public QDialog {
     Q_OBJECT
 
 public:
-    using Apply = std::function<QString(const VmSettings&)>; // the error, empty if done
+    using Done = std::function<void(const QString& error)>; // empty if done
+    using Apply = std::function<void(const VmSettings&, Done done)>;
     VmSettingsDialog(const QString& name, VmSettings settings, Apply apply, QWidget* parent = nullptr);
 
     void addMore(const QString& text, std::function<void()> run); // a button for what isn't here
@@ -35,13 +36,14 @@ class VmSnapshotsDialog : public QDialog {
     Q_OBJECT
 
 public:
-    using List = std::function<std::vector<VmSnapshot>(QString& error)>;
     using Done = std::function<void(const QString& error)>;
+    using List = std::function<void(std::function<void(std::vector<VmSnapshot>, const QString& error)> done)>;
     using Run = std::function<void(SnapshotOp op, const QString& name, Done done)>;
     VmSnapshotsDialog(const QString& vmName, std::function<bool()> running, List list, Run run, QWidget* parent = nullptr);
 
 private:
     void reload(const QString& select = {});
+    void fill(const std::vector<VmSnapshot>& snapshots, const QString& error, const QString& select);
     void start(SnapshotOp op, const QString& name, const QString& busy);
     QString selectedName() const;
     void updateButtons();

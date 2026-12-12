@@ -1,9 +1,11 @@
 #include "app/Proxmox.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -146,6 +148,161 @@ QString errorText(const QByteArray& json)
     for (auto it = errors.begin(); it != errors.end(); ++it)
         text += (text.isEmpty() ? QString() : QStringLiteral("; ")) + it.key() + QStringLiteral(": ") + it.value().toString().trimmed();
     return text;
+}
+
+QByteArray formBody(const QUrlQuery& query) { return query.query(QUrl::FullyEncoded).replace(QLatin1Char('+'), QLatin1String("%2B")).toUtf8(); }
+
+static QJsonObject config(const QByteArray& json) { return data(json, nullptr).toObject(); }
+
+static int number(const QJsonObject& o, const char* key, int fallback) // numbers come as either
+{
+    const QJsonValue v = o.value(QLatin1String(key));
+    return v.isUndefined() ? fallback : v.toVariant().toInt();
+}
+
+static QString cdDrive(const QJsonObject& c) // the first CD/DVD drive's key: ide2…
+{
+    static const QRegularExpression drive(QStringLiteral("^(ide|sata|scsi)(\\d+)$"));
+    QString first;
+    int rank = 1 << 30;
+    for (auto it = c.begin(); it != c.end(); ++it)
+        if (const auto m = drive.match(it.key()); m.hasMatch() && it.value().toString().contains(QLatin1String("media=cdrom")))
+            if (const int r = QStringList{QStringLiteral("ide"), QStringLiteral("sata"), QStringLiteral("scsi")}.indexOf(m.captured(1)) * 100 +
+                              m.captured(2).toInt();
+                r < rank) {
+                rank = r;
+                first = it.key();
+            }
+    return first;
+}
+
+static QStringList bootOrder(const QString& boot) // "order=scsi0;ide2;net0"; empty for the legacy "cdn"
+{
+    for (const QString& part : boot.split(QLatin1Char(',')))
+        if (part.startsWith(QLatin1String("order="))) return part.mid(6).split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    return {};
+}
+
+static QString legacyBoot(const QString& boot)
+{
+    if (boot.isEmpty()) return QStringLiteral("cdn"); // Proxmox's default
+    for (const QString& part : boot.split(QLatin1Char(',')))
+        if (!part.contains(QLatin1Char('=')) || part.startsWith(QLatin1String("legacy="))) return part.section(QLatin1Char('='), -1);
+    return {};
+}
+
+std::optional<VmSettings> guestSettings(const QByteArray& json, bool container, const Node& node, QString* error)
+{
+    const QJsonObject c = config(json);
+    if (c.isEmpty()) {
+        if (error) *error = errorText(json).isEmpty() ? tr("Proxmox sent no configuration.") : errorText(json);
+        return std::nullopt;
+    }
+    VmSettings s;
+    s.container = container;
+    s.maxCpus = node.maxcpu;
+    s.maxMemoryMiB = int(node.maxmem >> 20);
+    s.memoryMiB = c.value(QLatin1String("memory")).toVariant().toString().section(QLatin1Char(','), 0, 0).remove(QLatin1String("current=")).toInt();
+    if (!s.memoryMiB) s.memoryMiB = 512; // Proxmox's default
+    if (container) {
+        s.cpus = number(c, "cores", node.maxcpu); // none: all of the node's
+        s.swapMiB = number(c, "swap", 512);
+        return s;
+    }
+    s.cpus = number(c, "sockets", 1) * number(c, "cores", 1);
+    s.cpusFixed = c.contains(QLatin1String("vcpus")); // hot-plugged ones: the web UI's
+    const QString cd = cdDrive(c);
+    s.hasCd = !cd.isEmpty();
+    if (s.hasCd) {
+        const QString volume = c.value(cd).toString().section(QLatin1Char(','), 0, 0);
+        s.iso = volume == QLatin1String("none") ? QString() : volume;
+        const QString boot = c.value(QLatin1String("boot")).toString();
+        const QStringList order = bootOrder(boot);
+        s.cdFirst = order.isEmpty() ? legacyBoot(boot).startsWith(QLatin1Char('d')) : order.first() == cd;
+    }
+    return s;
+}
+
+QUrlQuery settingsChange(const QByteArray& json, const VmSettings& was, const VmSettings& now)
+{
+    const QJsonObject c = config(json);
+    QUrlQuery q;
+    auto set = [&q](const char* key, const QString& value) { q.addQueryItem(QLatin1String(key), value); };
+    if (now.cpus != was.cpus) {
+        const int sockets = now.container ? 1 : number(c, "sockets", 1);
+        if (sockets > 1 && now.cpus % sockets) set("sockets", QStringLiteral("1"));
+        set("cores", QString::number(now.cpus % sockets ? now.cpus : now.cpus / sockets));
+    }
+    if (now.memoryMiB != was.memoryMiB) set("memory", QString::number(now.memoryMiB));
+    if (now.container && now.swapMiB != was.swapMiB) set("swap", QString::number(now.swapMiB));
+    const QString cd = cdDrive(c);
+    if (!now.container && !cd.isEmpty()) {
+        if (now.iso != was.iso) set(cd.toLatin1().constData(), (now.iso.isEmpty() ? QStringLiteral("none") : now.iso) + QStringLiteral(",media=cdrom"));
+        if (now.cdFirst != was.cdFirst) {
+            const QString boot = c.value(QLatin1String("boot")).toString();
+            QStringList order = bootOrder(boot);
+            if (!order.isEmpty()) {
+                order.removeAll(cd);
+                if (now.cdFirst) order.prepend(cd);
+                else order.append(cd);
+                set("boot", QStringLiteral("order=") + order.join(QLatin1Char(';')));
+            } else {
+                QString legacy = legacyBoot(boot).remove(QLatin1Char('d'));
+                set("boot", QStringLiteral("legacy=") + (now.cdFirst ? QLatin1Char('d') + legacy : legacy + QLatin1Char('d')));
+            }
+        }
+    }
+    if (!q.isEmpty()) set("digest", c.value(QLatin1String("digest")).toString()); // refused if it changed meanwhile
+    return q;
+}
+
+QStringList pendingKeys(const QByteArray& json)
+{
+    QStringList keys;
+    for (const QJsonValue& v : data(json, nullptr).toArray())
+        if (const QJsonObject o = v.toObject(); o.contains(QLatin1String("pending")) || o.contains(QLatin1String("delete")))
+            keys << o.value(QLatin1String("key")).toString();
+    return keys;
+}
+
+static QStringList listed(const QByteArray& json, const char* key)
+{
+    QStringList out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) out << v.toObject().value(QLatin1String(key)).toString();
+    out.removeAll(QString());
+    return out;
+}
+
+QStringList storageNames(const QByteArray& json) { return listed(json, "storage"); }
+
+QStringList volumeIds(const QByteArray& json) { return listed(json, "volid"); }
+
+std::vector<VmSnapshot> parseSnapshots(const QByteArray& json)
+{
+    std::vector<VmSnapshot> out;
+    QString current;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString name = o.value(QLatin1String("name")).toString();
+        if (name == QLatin1String("current")) { // "You are here!": its parent is the current one
+            current = o.value(QLatin1String("parent")).toString();
+            continue;
+        }
+        out.push_back({name, o.value(QLatin1String("description")).toString().trimmed(),
+                       QDateTime::fromSecsSinceEpoch(o.value(QLatin1String("snaptime")).toInteger()), o.value(QLatin1String("vmstate")).toInt() == 1});
+    }
+    for (VmSnapshot& s : out) s.current = s.name == current;
+    std::stable_sort(out.begin(), out.end(), [](const VmSnapshot& a, const VmSnapshot& b) { return a.created < b.created; });
+    return out;
+}
+
+bool taskEnded(const QByteArray& json, QString* error)
+{
+    const QJsonObject o = config(json);
+    if (o.value(QLatin1String("status")).toString() != QLatin1String("stopped")) return false;
+    const QString exit = o.value(QLatin1String("exitstatus")).toString();
+    if (error && exit != QLatin1String("OK") && !exit.startsWith(QLatin1String("WARNINGS"))) *error = exit.isEmpty() ? tr("The task failed.") : exit;
+    return true;
 }
 
 } // namespace proxmox

@@ -50,7 +50,30 @@ GUESTS = {  # vmid: guest; "spice": its display is SPICE
     110: dict(type="qemu", node="pve2", name="backup", status="stopped", spice=True),
 }
 NODES = {"pve1": "online", "pve2": "online"}
+CONFIGS = {  # a VM's changes wait for its next start while it runs, as Proxmox's without hotplug
+    100: {"sockets": 1, "cores": 4, "memory": "8192", "scsi0": "local-lvm:vm-100-disk-0,size=64G", "ide2": "local:iso/Win11_24H2.iso,media=cdrom",
+          "boot": "order=scsi0;ide2;net0", "net0": "virtio=BC:24:11:00:01:00,bridge=vmbr0"},
+    101: {"sockets": 2, "cores": 1, "memory": "current=2048", "virtio0": "local-lvm:vm-101-disk-0,size=16G", "ide2": "none,media=cdrom", "boot": "cdn"},
+    102: {"cores": 2, "memory": 2048, "scsi0": "local-lvm:base-102-disk-0,size=8G", "template": 1},
+    110: {"cores": 2, "memory": 4096, "sata0": "local-lvm:vm-110-disk-0,size=32G", "boot": "order=sata0"},
+    200: {"cores": 2, "memory": 1024, "swap": 512, "rootfs": "local-lvm:subvol-200-disk-0,size=8G", "hostname": "nginx"},
+}
+PENDING = {}  # vmid: {key: value}
+SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
+CURRENT = {100: "before-update"}
+ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
+TASKS = {}  # upid: (ends at, exit status)
 lock = threading.Lock()
+
+
+def digest(vmid):
+    return hashlib.sha1(json.dumps([CONFIGS[vmid], PENDING.get(vmid)], sort_keys=True).encode()).hexdigest()  # the whole file, as Proxmox's
+
+
+def task(node, vmid, kind, exitstatus="OK"):
+    upid = f"UPID:{node}:{secrets.token_hex(4).upper()}:{kind}:{vmid}:root@pam:"
+    TASKS[upid] = (time.time() + 1.5, exitstatus)
+    return upid
 
 
 def make_certs(d):
@@ -92,8 +115,8 @@ class Api(http.server.BaseHTTPRequestHandler):
     tls_port = 61000
     vnc_port = 5920
 
-    def reply(self, status, data=None, message=None, reason=None):
-        body = json.dumps({"data": data, **({"message": message} if message else {})}).encode()
+    def reply(self, status, data=None, message=None, reason=None, errors=None):
+        body = json.dumps({"data": data, **({"message": message} if message else {}), **({"errors": errors} if errors else {})}).encode()
         self.send_response(status, reason)
         self.send_header("Content-Type", "application/json;charset=UTF-8")
         self.send_header("Content-Length", str(len(body)))
@@ -136,6 +159,31 @@ class Api(http.server.BaseHTTPRequestHandler):
                 if g.get("spice"):
                     status["spice"] = 1
                 return self.reply(200, status)
+        if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "tasks" and parts[7] == "status":
+            with lock:
+                ends, exitstatus = TASKS.get(urllib.parse.unquote(parts[6]), (0, "no such task"))
+                running = time.time() < ends
+                return self.reply(200, {"status": "running" if running else "stopped", **({} if running else {"exitstatus": exitstatus})})
+        if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "storage":
+            return self.reply(200, [{"storage": name, "content": "iso", "enabled": 1, "active": 1} for name in ISOS])
+        if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
+            return self.reply(200, [{"volid": v, "content": "iso", "format": "iso", "size": 1 << 30} for v in ISOS.get(parts[6], [])])
+        if len(parts) == 8 and parts[3] == "nodes" and parts[7] in ("config", "pending", "snapshot"):
+            with lock:
+                vmid = int(parts[6])
+                g = GUESTS.get(vmid)
+                if not g or g["node"] != parts[4] or g["type"] != parts[5]:
+                    return self.reply(500, message=f"Configuration file 'nodes/{parts[4]}/{parts[5]}-server/{vmid}.conf' does not exist\n")
+                config, pending = CONFIGS[vmid], PENDING.get(vmid, {})
+                if parts[7] == "config":
+                    return self.reply(200, {**config, **pending, "digest": digest(vmid)})
+                if parts[7] == "pending":
+                    keys = sorted(set(config) | set(pending))
+                    return self.reply(200, [{"key": k, **({"value": config[k]} if k in config else {}), **({"pending": pending[k]} if k in pending else {})}
+                                            for k in keys])
+                snaps = [dict(s, **({"parent": SNAPSHOTS[vmid][i - 1]["name"]} if i else {})) for i, s in enumerate(SNAPSHOTS.get(vmid, []))]
+                return self.reply(200, snaps + [{"name": "current", "description": "You are here!", **({"parent": CURRENT[vmid]} if CURRENT.get(vmid) else {}),
+                                                 **({"running": 1} if g["status"] == "running" else {})}])
         if len(parts) == 8 and parts[3] == "nodes" and parts[7] == "vncwebsocket":
             return self.websocket(dict(urllib.parse.parse_qsl(url.query)))
         self.reply(501, reason=f"Method 'GET {self.path}' not implemented")
@@ -284,11 +332,33 @@ class Api(http.server.BaseHTTPRequestHandler):
                         return self.reply(500, message="you can't start a vm if it's a template\n")
                     if action == "start":
                         g["status"] = "running"
+                        CONFIGS[vmid].update(PENDING.pop(vmid, {}))
                     elif action in ("stop", "shutdown"):
                         g["status"] = "stopped"
                     elif action not in ("reboot", "reset", "suspend", "resume"):
                         return self.reply(501, reason=f"Method 'POST {self.path}' not implemented")
                     return self.reply(200, f"UPID:{node}:0001:{action}:{vmid}:root@pam:")
+                if parts[7] == "snapshot":
+                    snaps = SNAPSHOTS.setdefault(vmid, [])
+                    if g.get("template"):
+                        return self.reply(500, message="you can't snapshot a template\n")
+                    if len(parts) == 10 and parts[9] == "rollback":
+                        snap = next((x for x in snaps if x["name"] == parts[8]), None)
+                        if not snap:
+                            return self.reply(500, message=f"snapshot '{parts[8]}' does not exist\n")
+                        CURRENT[vmid] = snap["name"]
+                        g["status"] = "running" if snap.get("vmstate") else "stopped"
+                        return self.reply(200, task(node, vmid, "qmrollback"))
+                    name = form.get("snapname", "")
+                    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]+", name):
+                        return self.reply(400, reason="Parameter verification failed.", errors={"snapname": "invalid format - invalid configuration ID 'snapname'"})
+                    if any(x["name"] == name for x in snaps):
+                        return self.reply(500, message=f"snapshot name '{name}' already used\n")
+                    if name == "fail":  # a task that fails, as with storage without snapshots
+                        return self.reply(200, task(node, vmid, "qmsnapshot", "snapshot feature is not available"))
+                    snaps.append(dict(name=name, snaptime=int(time.time()), vmstate=int(form.get("vmstate") == "1"), description=form.get("description", "")))
+                    CURRENT[vmid] = name
+                    return self.reply(200, task(node, vmid, "qmsnapshot"))
                 if parts[7] == "vncproxy":
                     if g["status"] != "running":
                         return self.reply(500, message=f"CT {vmid} not running\n" if kind == "lxc" else f"VM {vmid} not running\n")
@@ -314,6 +384,51 @@ class Api(http.server.BaseHTTPRequestHandler):
                         "host-subject": HOST_SUBJECT, "ca": self.ca.replace("\n", "\\n"), "delete-this-file": 1,
                         "toggle-fullscreen": "Shift+F11", "release-cursor": "Ctrl+Alt+R", "secure-attention": "Ctrl+Alt+Ins"})
         self.reply(501, reason=f"Method 'POST {self.path}' not implemented")
+
+    def do_PUT(self):
+        form = self.form()
+        parts = self.path.split("/")
+        if not self.auth(True):
+            return
+        if len(parts) != 8 or parts[3] != "nodes" or parts[7] != "config":
+            return self.reply(501, reason=f"Method 'PUT {self.path}' not implemented")
+        with lock:
+            vmid = int(parts[6])
+            g = GUESTS.get(vmid)
+            if not g or g["node"] != parts[4] or g["type"] != parts[5]:
+                return self.reply(500, message=f"VM {vmid} does not exist\n")
+            if form.pop("digest", digest(vmid)) != digest(vmid):
+                return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")
+            config = {**CONFIGS[vmid], **PENDING.get(vmid, {}), **form}
+            cpus = int(config.get("sockets", 1)) * int(config.get("cores", 1))
+            if cpus > 8:
+                return self.reply(500, message=f"MAX 8 vcpus allowed per VM on this node\n")
+            if "memory" in form and int(form["memory"]) < 16:
+                return self.reply(400, reason="Parameter verification failed.", errors={"memory": "value must have a minimum value of 16"})
+            for key, value in form.items():
+                if g["status"] == "running" and g["type"] == "qemu" and key in ("sockets", "cores", "memory", "boot"):
+                    PENDING.setdefault(vmid, {})[key] = value
+                else:
+                    CONFIGS[vmid][key] = value
+            print("config:", vmid, form, flush=True)
+            return self.reply(200, None)
+
+    def do_DELETE(self):
+        parts = self.path.split("/")
+        if not self.auth(True):
+            return
+        if len(parts) != 9 or parts[3] != "nodes" or parts[7] != "snapshot":
+            return self.reply(501, reason=f"Method 'DELETE {self.path}' not implemented")
+        with lock:
+            vmid = int(parts[6])
+            snaps = SNAPSHOTS.get(vmid, [])
+            i = next((i for i, x in enumerate(snaps) if x["name"] == parts[8]), None)
+            if i is None:
+                return self.reply(500, message=f"snapshot '{parts[8]}' does not exist\n")
+            if CURRENT.get(vmid) == parts[8]:
+                CURRENT[vmid] = snaps[i - 1]["name"] if i else None
+            del snaps[i]
+            return self.reply(200, task(parts[4], vmid, "qmdelsnapshot"))
 
     def log_message(self, fmt, *args):
         print("api:", self.command if hasattr(self, "command") else "", fmt % args, flush=True)

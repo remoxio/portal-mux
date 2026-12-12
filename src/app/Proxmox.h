@@ -1,9 +1,11 @@
 #pragma once
 
+#include "app/VmSettings.h"
 #include "core/Connection.h"
 
 #include <QByteArray>
 #include <QString>
+#include <QUrlQuery>
 
 #include <optional>
 #include <string>
@@ -60,5 +62,17 @@ QByteArray termInput(const QByteArray& bytes);
 QByteArray termResize(int cols, int rows);
 bool usesSpice(const QByteArray& statusJson); // GET …/status/current
 QString errorText(const QByteArray& json);
+QByteArray formBody(const QUrlQuery& query); // as Proxmox reads a form: "+" is a space there
+
+// GET …/config (pending changes applied); node: its limits
+std::optional<VmSettings> guestSettings(const QByteArray& configJson, bool container, const Node& node, QString* error);
+// PUT …/config, from was to now; empty if nothing changed
+QUrlQuery settingsChange(const QByteArray& configJson, const VmSettings& was, const VmSettings& now);
+QStringList pendingKeys(const QByteArray& json);  // GET …/pending
+QStringList storageNames(const QByteArray& json); // GET /nodes/{node}/storage
+QStringList volumeIds(const QByteArray& json);    // GET …/storage/{storage}/content
+std::vector<VmSnapshot> parseSnapshots(const QByteArray& json); // GET …/snapshot, oldest first
+// GET /nodes/{node}/tasks/{upid}/status: false while it runs; error: why it failed
+bool taskEnded(const QByteArray& json, QString* error);
 
 } // namespace proxmox
