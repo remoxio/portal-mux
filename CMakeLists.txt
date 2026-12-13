@@ -130,6 +130,7 @@ qt_add_executable(portal-mux WIN32 MACOSX_BUNDLE
     src/app/ProxmoxFirewall.cpp
     src/app/ProxmoxTerminal.cpp
     src/app/ProxmoxView.cpp
+    src/app/TreeRows.cpp
     src/app/RemoteView.cpp
     src/app/SftpView.cpp
     src/app/CardRow.cpp

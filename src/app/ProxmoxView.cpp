@@ -2,6 +2,7 @@
 
 #include "app/ConnectionStore.h"
 #include "app/PanelTree.h"
+#include "app/TreeRows.h"
 #include "app/Icons.h"
 #include "app/Look.h"
 #include "app/Prompts.h"
@@ -43,8 +44,7 @@ using proxmox::Server;
 using Problem = ProxmoxClient::Problem;
 
 static constexpr int KeyRole = Qt::UserRole;
-static constexpr int RowRole = Qt::UserRole + 1;   // a Row: servers, nodes and guests
-static constexpr int ColorRole = Qt::UserRole + 2; // a hint row's text
+static constexpr int RowRole = TreeDelegate::RowRole, ColorRole = TreeDelegate::ColorRole;
 
 static std::string keychainKey(const std::string& id) { return "proxmox/" + id; }
 
@@ -101,153 +101,6 @@ ServerState serverState(const ProxmoxClient* c, const QPalette& palette)
     return {c->loaded() ? QString() : ProxmoxView::tr("Connecting…"), {}, grey};
 }
 
-struct Row {
-    enum Kind { Server, Node, Guest } kind = Guest;
-    const char* icon = "monitor"; // Lucide
-    QString name, right;          // right: a guest's VMID, an offline node's state
-    bool dim = false;
-    const char* state = nullptr;  // a guest's state icon
-    QColor mark;                  // its colour, a server's dot
-    double memory = -1;           // a node's used share
-    bool graph = false;
-    std::vector<float> cpu;       // percent, the newest last
-};
-
-// One line per row, an indented tree with chevrons on the left; the selected row's … opens its menu
-class ProxmoxDelegate : public PanelDelegate {
-public:
-    using PanelDelegate::PanelDelegate;
-
-    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
-    {
-        return {160, std::max(26, option.fontMetrics.height() + 10) + (spaced(index) ? gap : 0)};
-    }
-
-    void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& index) const override
-    {
-        QStyleOptionViewItem opt(option);
-        initStyleOption(&opt, index);
-        opt.rect = body(opt.rect, index);
-        const bool selected = opt.state & QStyle::State_Selected;
-        const QVariant data = index.data(RowRole);
-        const Row row = data.value<Row>();
-        const QColor text = opt.palette.color(QPalette::Normal, selected ? QPalette::HighlightedText : QPalette::Text);
-        QColor dim = text;
-        dim.setAlphaF(0.55);
-        if (data.isValid() && row.kind == Row::Server && !selected) {
-            QColor band = text;
-            band.setAlphaF(0.06);
-            p->fillRect(opt.rect, band);
-        }
-        const QWidget* widget = opt.widget;
-        (widget ? widget->style() : QApplication::style())->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, p, widget);
-        const auto* view = qobject_cast<const QTreeView*>(parent());
-        const int cy = opt.rect.center().y();
-        const QRect chevron = chevronRect(option.rect, index);
-        p->save();
-        if (data.isValid() && row.kind == Row::Guest) { // the guide down from its node's chevron
-            QColor guide = text;
-            guide.setAlphaF(0.15);
-            p->setPen(guide);
-            p->drawLine(chevron.center().x() - indent, opt.rect.top(), chevron.center().x() - indent, opt.rect.bottom());
-        }
-        if (view && index.model()->hasChildren(index))
-            icons::lucide(view->isExpanded(index) ? "chevron-down" : "chevron-right", dim).paint(p, chevron);
-        int left = chevron.right() + 3, right = dotsRect(opt.rect).left() - 6;
-        if (!data.isValid()) { // a hint
-            p->setPen(selected ? text : index.data(ColorRole).value<QColor>());
-            p->drawText(QRect(left, opt.rect.top(), right - left, opt.rect.height()), Qt::AlignLeft | Qt::AlignVCenter,
-                        opt.fontMetrics.elidedText(opt.text, Qt::ElideRight, right - left));
-            return p->restore();
-        }
-        if (selected) icons::lucide("ellipsis", text).paint(p, dotsRect(opt.rect));
-        const bool muted = row.dim && !selected;
-        icons::lucide(row.icon, muted ? dim : text).paint(p, QRect(left, cy - 8, 16, 16));
-        left += 22;
-        const QRect slot(right - 15, cy - 8, 16, 16); // a state icon's, a server's dot
-        const QColor normal = selected ? text : opt.palette.color(QPalette::Highlight); // a bar's or graph's below 75%
-        if (row.kind == Row::Server) {
-            p->setRenderHint(QPainter::Antialiasing);
-            p->setPen(Qt::NoPen);
-            p->setBrush(row.mark);
-            p->drawEllipse(QRectF(slot).center(), 4, 4);
-            right = slot.left() - 6;
-        } else if (row.kind == Row::Node && row.memory >= 0) {
-            const QString percent = QStringLiteral("%1%").arg(qRound(row.memory * 100));
-            const int w = opt.fontMetrics.horizontalAdvance(QStringLiteral("100%"));
-            p->setPen(dim);
-            p->drawText(QRect(right - w + 1, opt.rect.top(), w, opt.rect.height()), Qt::AlignRight | Qt::AlignVCenter, percent);
-            const QRectF bar(right - w - 6 - 44, cy - 2, 44, 4);
-            QColor track = text;
-            track.setAlphaF(0.15);
-            p->setRenderHint(QPainter::Antialiasing);
-            p->setPen(Qt::NoPen);
-            p->setBrush(track);
-            p->drawRoundedRect(bar, 2, 2);
-            p->setBrush(look::usageColor(row.memory, normal));
-            p->drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * std::clamp(row.memory, 0.0, 1.0), bar.height()), 2, 2);
-            right = int(bar.left()) - 8;
-        } else if (row.kind == Row::Guest) {
-            if (row.state) icons::lucide(row.state, selected ? text : row.mark).paint(p, slot);
-            right = slot.left() - 8;
-            const int w = std::max(opt.fontMetrics.horizontalAdvance(QStringLiteral("0000")), opt.fontMetrics.horizontalAdvance(row.right));
-            p->setPen(dim);
-            p->drawText(QRect(right - w + 1, opt.rect.top(), w, opt.rect.height()), Qt::AlignRight | Qt::AlignVCenter, row.right);
-            right -= w + 8;
-        }
-        if (row.graph) { // coloured by the newest sample
-            const QRect graph(right - 35, cy - 7, 36, 14);
-            paintCpuGraph(p, graph, row.cpu, dim, look::usageColor(row.cpu.empty() ? 0 : row.cpu.back() / 100.0, normal));
-            right = graph.left() - 8;
-        }
-        if (!row.right.isEmpty() && row.kind == Row::Node) {
-            p->setPen(dim);
-            p->drawText(QRect(left, opt.rect.top(), right - left, opt.rect.height()), Qt::AlignRight | Qt::AlignVCenter, row.right);
-            right -= opt.fontMetrics.horizontalAdvance(row.right) + 8;
-        }
-        QFont font = opt.font;
-        if (row.kind != Row::Guest) font.setWeight(QFont::DemiBold);
-        const QFontMetrics metrics(font);
-        p->setFont(font);
-        p->setPen(muted ? dim : text);
-        p->drawText(QRect(left, opt.rect.top(), std::max(0, right - left), opt.rect.height()), Qt::AlignLeft | Qt::AlignVCenter,
-                    metrics.elidedText(row.name, Qt::ElideRight, std::max(0, right - left)));
-        p->restore();
-    }
-
-    bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index) override
-    {
-        auto* view = qobject_cast<QTreeView*>(parent());
-        const QEvent::Type type = event->type();
-        const QRect dots = dotsRect(body(option.rect, index));
-        if (view && index.data(RowRole).isValid() && view->selectionModel()->isSelected(index) &&
-            (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease || type == QEvent::MouseButtonDblClick) &&
-            dots.adjusted(-4, -5, 4, 5).contains(static_cast<QMouseEvent*>(event)->position().toPoint())) {
-            if (type == QEvent::MouseButtonRelease && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
-                emit view->customContextMenuRequested(dots.bottomLeft()); // as a right-click on the row
-            return true;
-        }
-        return PanelDelegate::editorEvent(event, model, option, index);
-    }
-
-protected:
-    std::optional<GuestRow> row(const QModelIndex&) const override { return std::nullopt; }
-
-    QRect chevronRect(const QRect& row, const QModelIndex& index) const override
-    {
-        int depth = 0;
-        for (QModelIndex i = index.parent(); i.isValid(); i = i.parent()) ++depth;
-        const QRect b = body(row, index);
-        return {b.left() + 4 + depth * indent, b.center().y() - 8, 16, 16};
-    }
-
-private:
-    static constexpr int indent = 16, gap = 8;
-    static bool spaced(const QModelIndex& index) { return !index.parent().isValid() && index.row() > 0; } // a gap above each next server
-    static QRect body(const QRect& row, const QModelIndex& index) { return row.adjusted(0, spaced(index) ? gap : 0, 0, 0); }
-    static QRect dotsRect(const QRect& body) { return {body.right() - 19, body.center().y() - 8, 16, 16}; }
-};
-
 } // namespace
 
 ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent)
@@ -256,17 +109,13 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     tree_ = new QTreeWidget;
     tree_->setHeaderHidden(true);
     tree_->setFrameShape(QFrame::NoFrame);
-    setUpPanels(tree_, new ProxmoxDelegate(tree_));
+    setUpPanels(tree_, new TreeDelegate(tree_));
     folding_ = new Folding(tree_, settings_, QStringLiteral("folded/proxmox"), KeyRole);
     note_ = new QLabel;
     note_->setWordWrap(true);
     note_->setContentsMargins(10, 6, 10, 6);
-    search_ = new QLineEdit;
-    search_->setPlaceholderText(tr("Filter resources…"));
+    search_ = filterBox([this] { rebuild(); });
     search_->setToolTip(tr("Shows the guests whose name or ID contains it, and all of a node or server whose name does"));
-    search_->setClearButtonEnabled(true);
-    search_->addAction(icons::lucide("search"), QLineEdit::LeadingPosition);
-    connect(search_, &QLineEdit::textChanged, this, [this] { rebuild(); });
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -298,12 +147,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     showVms_ = shown(tr("&Virtual Machines"), "proxmoxShow/vms", true);
     showCts_ = shown(tr("&Containers"), "proxmoxShow/containers", true);
     showTemplates_ = shown(tr("&Templates"), "proxmoxShow/templates", true);
-    filter_ = new QAction(icons::lucide("funnel"), tr("Filter"), this);
-    auto* filterMenu = new QMenu(this);
-    filterMenu->addAction(hideStopped_);
-    filterMenu->addSeparator();
-    filterMenu->addActions({showVms_, showCts_, showTemplates_});
-    filter_->setMenu(filterMenu);
+    filter_ = menuAction("funnel", tr("Filter"), {hideStopped_, nullptr, showVms_, showCts_, showTemplates_}, this);
     actions_ = makeActions(this, [this] { return std::pair(selectedClient(), selectedGuest()); });
     const Actions& a = actions_;
     edit_ = make("pencil", tr("&Edit Server…"), [this] {
@@ -336,10 +180,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::downloadToStorage(c, selectedNode(), this, report);
     });
     download_->setToolTip(tr("The node fetches an ISO image or container template from the web into one of its storages"));
-    more_ = new QAction(icons::lucide("ellipsis"), tr("More"), this);
-    auto* moreMenu = new QMenu(this);
-    moreMenu->addActions({web_, edit_, remove_});
-    more_->setMenu(moreMenu);
+    more_ = menuAction("ellipsis", tr("More"), {web_, edit_, remove_}, this);
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
              {a.open, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
@@ -663,9 +504,9 @@ void ProxmoxView::rebuild()
         const Server& s = client->server();
         const QString id = QString::fromStdString(s.id);
         const ServerState state = serverState(client, palette());
-        auto* server = new QTreeWidgetItem(tree_, {QString::fromStdString(s.name)}); // drawn by ProxmoxDelegate; the text for type-ahead
+        auto* server = new QTreeWidgetItem(tree_, {QString::fromStdString(s.name)}); // drawn by TreeDelegate; the text for type-ahead
         server->setData(0, KeyRole, QStringLiteral("server:") + id);
-        Row header{Row::Server, "network", QString::fromStdString(s.name)};
+        TreeRow header{TreeRow::Header, "network", QString::fromStdString(s.name)};
         header.mark = client->problem() == Problem::None && client->loaded() ? green : state.color;
         server->setData(0, RowRole, QVariant::fromValue(header));
         QString tip = QStringLiteral("%1:%2 · %3").arg(QString::fromStdString(s.host)).arg(s.port).arg(QString::fromStdString(s.user));
@@ -687,7 +528,7 @@ void ProxmoxView::rebuild()
             const bool nodeHit = serverHit || hit(QString::fromStdString(n.name));
             auto* node = new QTreeWidgetItem(server, {QString::fromStdString(n.name)});
             node->setData(0, KeyRole, QStringLiteral("node:%1/%2").arg(id, QString::fromStdString(n.name)));
-            Row nodeRow{Row::Node, "server", QString::fromStdString(n.name), n.online ? QString() : tr("Offline"), !n.online};
+            TreeRow nodeRow{TreeRow::Group, "server", QString::fromStdString(n.name), n.online ? QString() : tr("Offline"), !n.online};
             if (n.online && n.maxmem) nodeRow.memory = double(n.mem) / double(n.maxmem);
             nodeRow.graph = n.online;
             if (n.online) nodeRow.cpu = history("node/" + n.name);
@@ -708,7 +549,7 @@ void ProxmoxView::rebuild()
                 if (!find.isEmpty() && !nodeHit && !hit(name) && !hit(vmid)) continue;
                 auto* guest = new QTreeWidgetItem(node, {vmid + QLatin1Char(' ') + name});
                 guest->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(g.key()));
-                Row row{Row::Guest, g.isTemplate ? "copy" : g.type == "lxc" ? "box" : "monitor", name, vmid, !running && !paused && !starting};
+                TreeRow row{TreeRow::Item, g.isTemplate ? "copy" : g.type == "lxc" ? "box" : "monitor", name, vmid, !running && !paused && !starting};
                 row.state = g.isTemplate ? nullptr
                             : running    ? "play"
                             : paused     ? "pause"

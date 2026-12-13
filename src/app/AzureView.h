@@ -14,6 +14,7 @@ class AzureClient;
 class Folding;
 class QAction;
 class QLabel;
+class QLineEdit;
 class QSettings;
 class QTreeWidget;
 
@@ -66,6 +67,7 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *signIn_, *refresh_, *edit_, *remove_, *hideStopped_;
+    QAction *add_, *signIn_, *refresh_, *edit_, *remove_, *hideStopped_, *filter_, *more_;
+    QLineEdit* search_;
     int following_ = 0; // open tabs: poll while the view is hidden too
 };

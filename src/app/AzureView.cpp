@@ -5,6 +5,7 @@
 #include "app/Icons.h"
 #include "app/Look.h"
 #include "app/PanelTree.h"
+#include "app/TreeRows.h"
 #include "app/Secrets.h"
 
 #include <QAction>
@@ -31,7 +32,7 @@ using azure::Vm;
 using Problem = AzureClient::Problem;
 
 static constexpr int KeyRole = Qt::UserRole;
-static constexpr int RowRole = Qt::UserRole + 1; // a GuestRow: subscriptions and VMs
+static constexpr int RowRole = TreeDelegate::RowRole, ColorRole = TreeDelegate::ColorRole;
 
 static std::string keychainKey(const std::string& id) { return "azure/" + id; }
 
@@ -95,18 +96,6 @@ AccountState accountState(const AzureClient* c, const QPalette& palette)
     return {};
 }
 
-class AzureDelegate : public PanelDelegate {
-public:
-    using PanelDelegate::PanelDelegate;
-
-protected:
-    std::optional<GuestRow> row(const QModelIndex& index) const override
-    {
-        const QVariant row = index.data(RowRole);
-        return row.isValid() ? std::optional(row.value<GuestRow>()) : std::nullopt;
-    }
-};
-
 } // namespace
 
 AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), settings_(settings)
@@ -114,14 +103,20 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
     tree_ = new QTreeWidget;
     tree_->setHeaderHidden(true);
     tree_->setFrameShape(QFrame::NoFrame);
-    setUpPanels(tree_, new AzureDelegate(tree_));
+    setUpPanels(tree_, new TreeDelegate(tree_));
     folding_ = new Folding(tree_, settings_, QStringLiteral("folded/azure"), KeyRole);
     note_ = new QLabel;
     note_->setWordWrap(true);
     note_->setContentsMargins(10, 6, 10, 6);
+    search_ = filterBox([this] { rebuild(); });
+    search_->setToolTip(tr("Shows the VMs whose name, size or resource group contains it, and all of a subscription or account whose name does"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    auto* searchRow = new QVBoxLayout;
+    searchRow->setContentsMargins(8, 0, 6, 6);
+    searchRow->addWidget(search_);
+    layout->addLayout(searchRow);
     layout->addWidget(note_);
     layout->addWidget(tree_, 1);
 
@@ -145,7 +140,15 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
     remove_ = make("trash", tr("Re&move Account"), [this] {
         if (AzureClient* c = selectedClient()) removeAccount(c);
     });
-    hideStopped_ = hideStoppedAction(this, settings_, QStringLiteral("hideStopped/azure"), [this] { rebuild(); });
+    hideStopped_ = new QAction(tr("Hide &Stopped"), this);
+    hideStopped_->setCheckable(true);
+    hideStopped_->setChecked(settings_->value(QStringLiteral("hideStopped/azure")).toBool());
+    connect(hideStopped_, &QAction::toggled, this, [this](bool on) {
+        settings_->setValue(QStringLiteral("hideStopped/azure"), on);
+        rebuild();
+    });
+    filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
+    more_ = menuAction("ellipsis", tr("More"), {signIn_, edit_, remove_}, this);
     actions_ = makeActions(this, [this] { return std::pair(selectedClient(), selectedVm()); });
     const Actions& a = actions_;
     auto separator = [this] {
@@ -174,7 +177,7 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
     rebuild();
 }
 
-QList<QAction*> AzureView::titleActions() const { return {add_, hideStopped_}; }
+QList<QAction*> AzureView::titleActions() const { return {add_, refresh_, filter_, nullptr, more_}; }
 
 AzureView::Actions AzureView::makeActions(QObject* owner, const Target& target)
 {
@@ -406,57 +409,76 @@ void AzureView::rebuild()
     const QTreeWidgetItem* current = tree_->currentItem();
     const QString keep = current ? current->data(0, KeyRole).toString() : QString();
     tree_->clear();
+    const QString find = search_->text().trimmed();
+    auto hit = [&find](const std::string& text) { return !find.isEmpty() && QString::fromStdString(text).contains(find, Qt::CaseInsensitive); };
+    const bool hide = hideStopped_->isChecked();
+    filter_->setIcon(hide ? icons::lucide("funnel", QPalette::Highlight) : icons::lucide("funnel")); // tinted while VMs are hidden
+    filter_->setToolTip(hide ? tr("Filter: the stopped VMs are hidden") : tr("Filter"));
+    const QColor grey = palette().color(QPalette::Disabled, QPalette::Text);
     for (AzureClient* client : clients_) {
         const Account& a = client->account();
         const QString id = QString::fromStdString(a.id);
         const AccountState state = accountState(client, palette());
-        auto* account = new QTreeWidgetItem(tree_, {accountName(a)});
+        auto* account = new QTreeWidgetItem(tree_, {accountName(a)}); // drawn by TreeDelegate; the text for type-ahead
         account->setData(0, KeyRole, QStringLiteral("account:") + id);
-        account->setIcon(0, icons::brand("azure-line"));
-        account->setData(0, PanelDelegate::HeaderRole, state.word);
-        account->setData(0, PanelDelegate::HeaderColorRole, state.color);
+        TreeRow header{TreeRow::Header, "cloud", accountName(a)};
+        header.mark = client->signedIn() && !client->signingIn() && client->problem() == Problem::None && client->loaded() ? green : state.color;
+        account->setData(0, RowRole, QVariant::fromValue(header));
         QString tip = a.user.empty() ? tr("Not signed in") : QString::fromStdString(a.user);
         tip += QStringLiteral(" · ") + QString::fromStdString(a.tenantId.empty() ? a.tenant : a.tenantId);
+        if (!state.word.isEmpty()) tip += QLatin1Char('\n') + state.word;
         if (!client->lastError().isEmpty()) tip += QLatin1Char('\n') + client->lastError();
         account->setToolTip(0, tip);
         if (!state.hint.isEmpty()) {
-            auto* hint = new QTreeWidgetItem(account, {state.hint});
+            auto* hint = new QTreeWidgetItem(account, {state.word.isEmpty() ? state.hint : tr("%1 · %2").arg(state.word, state.hint)});
             hint->setData(0, KeyRole, QStringLiteral("hint:") + id);
+            hint->setData(0, ColorRole, state.color);
             hint->setToolTip(0, tip);
         }
         if (client->problem() != Problem::None || client->signingIn()) continue;
-        const bool hide = hideStopped_->isChecked();
+        const bool accountHit = hit(accountName(a).toStdString());
         for (const azure::Subscription& s : client->subscriptions()) {
             auto in = [&](const Vm& vm) { return QString::fromStdString(vm.subscription).compare(QString::fromStdString(s.id), Qt::CaseInsensitive) == 0; };
             const auto count = std::count_if(client->vms().begin(), client->vms().end(), in);
             const auto on = std::count_if(client->vms().begin(), client->vms().end(), [&](const Vm& vm) { return in(vm) && powered(vm); });
-            const bool enabled = s.state == "Enabled";
+            const bool enabled = s.state == "Enabled", subscriptionHit = accountHit || hit(s.name);
             auto* subscription = new QTreeWidgetItem(account, {QString::fromStdString(s.name)});
             subscription->setData(0, KeyRole, QStringLiteral("subscription:%1/%2").arg(id, QString::fromStdString(s.id)));
-            subscription->setData(0, RowRole, QVariant::fromValue(GuestRow{"key-round", enabled, nullptr, {}, QString::fromStdString(s.name),
-                                                                           !enabled ? QString::fromStdString(s.state)
-                                                                           : hide    ? tr("%1 of %n VM(s) running", nullptr, int(count)).arg(on)
-                                                                                     : tr("%n VM(s)", nullptr, int(count)), {}, false}));
+            subscription->setData(0, RowRole, QVariant::fromValue(TreeRow{TreeRow::Group, "key-round", QString::fromStdString(s.name),
+                                                                          !enabled ? QString::fromStdString(s.state)
+                                                                          : hide    ? tr("%1 of %n running", nullptr, int(count)).arg(on)
+                                                                                    : tr("%n VM(s)", nullptr, int(count)),
+                                                                          !enabled}));
             subscription->setToolTip(0, tr("Subscription %1 · %2").arg(QString::fromStdString(s.id), QString::fromStdString(s.state)));
             for (const Vm& vm : client->vms()) {
                 if (!in(vm) || (hide && !powered(vm))) continue;
+                if (!find.isEmpty() && !subscriptionHit && !hit(vm.name) && !hit(vm.size) && !hit(vm.resourceGroup)) continue;
                 const bool running = vm.power == "running", busy = vm.power == "starting" || vm.power == "stopping" || vm.power == "deallocating";
                 auto* row = new QTreeWidgetItem(subscription, {QString::fromStdString(vm.name)});
                 row->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(vm.key()));
-                row->setData(0, RowRole, QVariant::fromValue(GuestRow{"monitor", running || busy, running ? "play" : busy ? "power" : nullptr,
-                                                                      running ? green : orange, QString::fromStdString(vm.name),
-                                                                      QStringLiteral("%1 · %2").arg(powerText(vm), QString::fromStdString(vm.size)), {}, false}));
-                QString vmTip = tr("%1 · resource group %2 · %3").arg(QString::fromStdString(vm.os), QString::fromStdString(vm.resourceGroup),
-                                                                       QString::fromStdString(vm.location));
+                QString size = QString::fromStdString(vm.size);
+                if (size.startsWith(QLatin1String("Standard_"))) size.remove(0, int(qstrlen("Standard_")));
+                TreeRow item{TreeRow::Item, "monitor", QString::fromStdString(vm.name), size, !running && !busy};
+                item.state = running ? "play" : busy ? "hourglass" : vm.power == "deallocated" || vm.power == "stopped" ? "square" : "circle-question-mark";
+                item.mark = running ? green : busy || vm.power == "stopped" ? orange : grey; // stopped, not deallocated: still billed
+                row->setData(0, RowRole, QVariant::fromValue(item));
+                QString vmTip = tr("%1 · %2").arg(powerText(vm), QString::fromStdString(vm.size));
+                vmTip += tr("\n%1 · resource group %2 · %3").arg(QString::fromStdString(vm.os), QString::fromStdString(vm.resourceGroup),
+                                                                 QString::fromStdString(vm.location));
                 if (!vm.admin.empty()) vmTip += tr("\nAdministrator: %1").arg(QString::fromStdString(vm.admin));
                 if (!vm.publicIp.empty()) vmTip += tr("\nPublic IP: %1").arg(QString::fromStdString(vm.publicIp));
                 if (!vm.privateIp.empty()) vmTip += tr("\nPrivate IP: %1").arg(QString::fromStdString(vm.privateIp));
                 row->setToolTip(0, vmTip);
             }
+            if (!find.isEmpty() && !subscriptionHit && subscription->childCount() == 0) delete subscription;
         }
     }
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
-        folding_->apply(*it);
+        if (find.isEmpty()) folding_->apply(*it);
+        else { // all open while filtering, the folds kept for after
+            const QSignalBlocker blocker(tree_);
+            (*it)->setExpanded(true);
+        }
         if ((*it)->data(0, KeyRole).toString() == keep) tree_->setCurrentItem(*it);
     }
     note_->setText(clients_.empty() ? tr("Add an Azure account with + to see its VMs here. You sign in in your web browser.") : QString());
