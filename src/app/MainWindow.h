@@ -21,6 +21,7 @@ class LibvirtVms;
 class Folding;
 class AzureView;
 class HyperVView;
+class ProxmoxSettings;
 class ProxmoxView;
 class QAction;
 class QActionGroup;
@@ -120,6 +121,7 @@ private:
     void openVmSerial(LibvirtVms* host, const std::string& uuid, QWidget* replace = nullptr);
     void showProxmoxConsole(const QString& key);
     void showProxmoxSettings(const QString& key);
+    ProxmoxSettings* proxmoxTab(const QString& key); // its guest's tab, shown; made if not open
     void showSessionState(QWidget* page, const QString& name, rdc::SessionState state);
     void updateNumLockCell();
     void showUsbDevices();

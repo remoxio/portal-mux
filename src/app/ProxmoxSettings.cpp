@@ -140,8 +140,8 @@ IpFields ipFields(Window& w, const Props& p, Window::Column v4, Window::Column v
 
 QString ProxmoxSettings::Slot::key() const { return bus->currentData().toString() + QString::number(number->value()); }
 
-ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent)
-    : QWidget(parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc")
+ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, MakeConsole makeConsole, QWidget* parent)
+    : QWidget(parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc"), makeConsole_(std::move(makeConsole))
 {
     const QString name = QString::fromStdString(guest_.name), node = QString::fromStdString(guest_.node);
     setWindowTitle((container_ ? tr("Container %1 (%2) on %3") : tr("Virtual machine %1 (%2) on %3")).arg(guest_.vmid).arg(name, node));
@@ -150,6 +150,12 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QW
     summary_ = new ProxmoxSummary(client, guest_);
     connect(summary_, &ProxmoxSummary::editNotes, this, [this] { editText(QStringLiteral("description")); });
     addWidgetPage(tr("Summary"), "info", summary_);
+    if (!guest_.isTemplate && makeConsole_) {
+        consolePage_ = new QWidget;
+        new QVBoxLayout(consolePage_);
+        consolePage_->layout()->setContentsMargins(0, 0, 0, 0);
+        addWidgetPage(tr("Console"), "terminal", consolePage_);
+    }
     if (container_) {
         addPage(QStringLiteral("resources"), tr("Resources"), "cpu");
         addPage(QStringLiteral("network"), tr("Network"), "network");
@@ -166,6 +172,9 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QW
         for (int i = 0; i < stack_->count(); ++i) // only the shown page's width counts: the scroll bar is for it alone
             stack_->widget(i)->setSizePolicy(i == row ? QSizePolicy::Preferred : QSizePolicy::Ignored, QSizePolicy::Preferred);
         stack_->setCurrentIndex(row);
+        if (consoleShown() && consolePage_->layout()->isEmpty())
+            if (QWidget* console = makeConsole_(this)) consolePage_->layout()->addWidget(console);
+        emit pageChanged();
         note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
         updateButtons();
     });
@@ -180,12 +189,13 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QW
     right->addWidget(note_);
     auto* body = new QHBoxLayout;
     body->setSpacing(12);
-    body->addWidget(pageRail(rail_));
+    railBox_ = pageRail(rail_);
+    body->addWidget(railBox_);
     body->addLayout(right, 1);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 12, 12, 12);
     layout->addLayout(body, 1);
-    rail_->setCurrentRow(1); // its settings
+    rail_->setCurrentRow(0);
 
     // what the edit windows offer; a login without the right to see them gets none
     const QPointer<ProxmoxSettings> self = this;
@@ -217,6 +227,19 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QW
         get(QStringLiteral("/capabilities/qemu/machines"), [](ProxmoxSettings& d, const QByteArray& body) { d.machines_ = proxmox::machineVersions(body); });
     }
     load();
+}
+
+void ProxmoxSettings::showConsole()
+{
+    if (consolePage_) rail_->setCurrentRow(stack_->indexOf(consolePage_));
+}
+
+bool ProxmoxSettings::consoleShown() const { return consolePage_ && stack_->currentWidget() == consolePage_; }
+
+void ProxmoxSettings::setFullScreen(bool on)
+{
+    railBox_->setVisible(!on);
+    layout()->setContentsMargins(on ? QMargins() : QMargins(12, 12, 12, 12));
 }
 
 void ProxmoxSettings::addWidgetPage(const QString& title, const char* icon, QWidget* widget)

@@ -5,6 +5,8 @@
 #include <QWidget>
 #include <QPointer>
 
+#include <functional>
+
 class ProxmoxClient;
 class ProxmoxSummary;
 class QAction;
@@ -19,13 +21,20 @@ namespace proxmox::form {
 class Window;
 }
 
-// A guest's settings as the web UI shows them: a VM's Hardware, Cloud-Init and Options; a container's Resources, Network, DNS and
-// Options, and its Summary, Backup, Snapshots and Firewall; a tab. What waits for the next start in orange.
+// A guest's tab, its pages as the web UI's: Summary, Console, a VM's Hardware, Cloud-Init and Options (a container's Resources,
+// Network, DNS and Options), Backup, Snapshots, Firewall. What waits for the next start in orange.
 class ProxmoxSettings : public QWidget {
     Q_OBJECT
 public:
-    ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent = nullptr);
+    using MakeConsole = std::function<QWidget*(ProxmoxSettings* tab)>; // when its Console page is first shown; null: none
+    ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, MakeConsole makeConsole, QWidget* parent = nullptr);
     QString name() const { return QString::fromStdString(guest_.name); }
+    void showConsole();
+    bool consoleShown() const;
+    void setFullScreen(bool on); // its console alone
+
+signals:
+    void pageChanged();
 
 private:
     struct Page {
@@ -114,6 +123,9 @@ private:
     std::vector<Page> pages_;
     ProxmoxSummary* summary_ = nullptr;
     QListWidget* rail_;
+    QWidget* railBox_;
     QStackedWidget* stack_;
+    QWidget* consolePage_ = nullptr;
+    MakeConsole makeConsole_;
     QLabel* note_;
 };

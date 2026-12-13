@@ -237,13 +237,24 @@ std::pair<ProxmoxClient*, std::optional<Guest>> ProxmoxView::find(const QString&
     return {*client, std::nullopt};
 }
 
-ProxmoxSettings* ProxmoxView::settings(const QString& key)
+ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*)> makeConsole)
 {
     const auto [client, g] = find(key);
     if (!client || !g) return nullptr;
-    auto* page = new ProxmoxSettings(client, *g);
-    connect(client, &QObject::destroyed, page, &QObject::deleteLater);
-    return page;
+    auto* tab = new ProxmoxSettings(client, *g, std::move(makeConsole));
+    connect(client, &QObject::destroyed, tab, &QObject::deleteLater);
+    connect(client, &ProxmoxClient::resourcesChanged, tab, [this, key, tab] {
+        const auto [c, guest] = find(key);
+        if (c && !guest && c->problem() == Problem::None && !c->resources().guests.empty()) tab->deleteLater(); // it was removed
+    });
+    const Actions a = makeActions(tab, [this, key] { return find(key); });
+    tab->addActions({a.start, a.suspend, a.resume, a.shutdown, a.reboot, a.stop});
+    auto update = [this, a, key] { updateActions(a, find(key).second); };
+    connect(client, &ProxmoxClient::resourcesChanged, tab, update);
+    update();
+    ++following_; // polled while its tab is open, the sidebar hidden or not
+    connect(tab, &QObject::destroyed, this, [this] { --following_; });
+    return tab;
 }
 
 VmConsole* ProxmoxView::console(const QString& key)
@@ -280,15 +291,6 @@ VmConsole* ProxmoxView::console(const QString& key)
     if (const auto g = find(key).second) console->setWindowTitle(QString::fromStdString(g->name));
     connect(client, &ProxmoxClient::resourcesChanged, console, &VmConsole::follow);
     connect(client, &QObject::destroyed, console, &VmConsole::closeRequested);
-    const Actions a = makeActions(console, [this, key] { return find(key); });
-    auto* separator = new QAction(console);
-    separator->setSeparator(true);
-    console->addActions({a.start, a.suspend, a.resume, a.shutdown, a.reboot, a.stop, separator, a.settings});
-    auto update = [this, a, key] { updateActions(a, find(key).second); };
-    connect(client, &ProxmoxClient::resourcesChanged, console, update);
-    update();
-    ++following_;
-    connect(console, &QObject::destroyed, this, [this] { --following_; });
     return console;
 }
 

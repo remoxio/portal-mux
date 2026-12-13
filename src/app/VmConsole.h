@@ -29,6 +29,7 @@ public:
     void follow(); // its state may have changed
     void setDisplay(QWidget* display);
     void startFailed();
+    void closeDisplay(); // its console alone; the power button opens it again
     QWidget* display() const { return display_; }
     const QString& state() const { return state_; }
 
@@ -50,4 +51,5 @@ private:
     QString shown_;         // the display asked for
     QString state_;
     bool starting_ = false; // the button was pressed: until it runs, or an error
+    bool closed_ = false;   // its console was closed while it runs
 };

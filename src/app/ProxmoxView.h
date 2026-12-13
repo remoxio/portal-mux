@@ -29,8 +29,9 @@ public:
     ProxmoxView(QSettings* settings, QString configDir, QWidget* parent = nullptr);
 
     QList<QAction*> titleActions() const;
-    VmConsole* console(const QString& key); // its tab, with its power buttons; null if its server is gone
-    ProxmoxSettings* settings(const QString& key); // its Settings tab; null if it is gone
+    VmConsole* console(const QString& key); // its console, a page of its tab; null if its server is gone
+    // its tab, with its power buttons; null if it is gone
+    ProxmoxSettings* guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*)> makeConsole);
     // key: "<server id>/<node>/<type>/<vmid>"
     void requestConsole(const QString& key, QWidget* replace);
 

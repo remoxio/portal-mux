@@ -335,6 +335,18 @@ static TerminalView* terminalOf(QWidget* page) // the page, the split's current 
     return page ? page->findChild<TerminalView*>() : nullptr;
 }
 
+static QWidget* sessionOf(QWidget* page) // what holds the session's properties: a Proxmox guest tab's console
+{
+    if (qobject_cast<ProxmoxSettings*>(page)) return page->findChild<VmConsole*>();
+    return page;
+}
+
+static QString protocolOf(QWidget* page)
+{
+    const QWidget* session = sessionOf(page);
+    return session ? session->property("protocol").toString() : QString();
+}
+
 static SplitView* splitOf(const QWidget* widget)
 {
     for (QWidget* w = widget ? widget->parentWidget() : nullptr; w; w = w->parentWidget())
@@ -2702,35 +2714,47 @@ void MainWindow::addVmTab(VmConsole* console)
 
 void MainWindow::showProxmoxConsole(const QString& key)
 {
-    for (int i = 0; i < tabs_->count(); ++i)
-        if (tabs_->widget(i)->property("proxmoxKey").toString() == key) {
-            tabs_->setCurrentIndex(i);
-            tabs_->widget(i)->setFocus();
-            return;
-        }
-    VmConsole* console = proxmox_->console(key);
-    if (!console) return;
-    console->setProperty("proxmoxKey", key);
-    console->setProperty("protocol", key.section(QLatin1Char('/'), 2, 2) == QLatin1String("lxc") ? QStringLiteral("Terminal") : QStringLiteral("VNC"));
-    addVmTab(console);
+    if (ProxmoxSettings* tab = proxmoxTab(key)) tab->showConsole();
 }
 
-void MainWindow::showProxmoxSettings(const QString& key)
+void MainWindow::showProxmoxSettings(const QString& key) { proxmoxTab(key); }
+
+ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
 {
-    if (QWidget* page = findChild<QWidget*>(QStringLiteral("proxmoxSettings:") + key)) {
-        if (auto* window = dynamic_cast<DetachedWindow*>(page->window())) {
+    const QString name = QStringLiteral("proxmox:") + key;
+    if (auto* tab = findChild<ProxmoxSettings*>(name)) {
+        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
             window->raise();
             window->activateWindow();
         } else {
-            tabs_->setCurrentIndex(tabs_->indexOf(page));
+            tabs_->setCurrentIndex(tabs_->indexOf(tab));
         }
-        return;
+        return tab;
     }
-    ProxmoxSettings* page = proxmox_->settings(key);
-    if (!page) return;
-    page->setObjectName(QStringLiteral("proxmoxSettings:") + key);
-    page->setProperty("protocol", QStringLiteral("Proxmox"));
-    addSessionTab(page, tr("%1 – Settings").arg(page->name()), page->windowTitle());
+    ProxmoxSettings* tab = proxmox_->guestTab(key, [this, key](ProxmoxSettings* tab) -> QWidget* {
+        VmConsole* console = proxmox_->console(key);
+        if (!console) return nullptr;
+        console->setProperty("protocol", key.section(QLatin1Char('/'), 2, 2) == QLatin1String("lxc") ? QStringLiteral("Terminal") : QStringLiteral("VNC"));
+        connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // a removed guest's tab closes on its own
+        connect(console, &VmConsole::changed, this, [this] {
+            updateSessionActions();
+            updateStatusInfo();
+        });
+        console->follow();
+        return console;
+    });
+    if (!tab) return nullptr;
+    tab->setObjectName(name);
+    tab->setProperty("protocol", QStringLiteral("Proxmox"));
+    connect(tab, &ProxmoxSettings::pageChanged, this, [this, tab] {
+        updateSessionActions();
+        updateStatusInfo();
+        if (!tab->consoleShown()) return;
+        if (auto* view = tab->findChild<RemoteView*>()) view->setFocus();
+        else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
+    });
+    addSessionTab(tab, tab->name(), tab->windowTitle());
+    return tab;
 }
 
 void MainWindow::openProxmoxConsole(const Connection& c, const QString&, QWidget* replace, const QString& address, QObject* tunnel)
@@ -2980,13 +3004,13 @@ void MainWindow::updateStatusInfo()
     } else if (auto* terminal = terminalOf(page)) {
         size = QStringLiteral("%1×%2").arg(terminal->grid().width()).arg(terminal->grid().height());
     }
-    if (auto* console = qobject_cast<VmConsole*>(page)) mode = console->state();
+    if (auto* console = qobject_cast<VmConsole*>(sessionOf(page))) mode = console->state();
     const auto set = [](QLabel* cell, const QString& text) {
         cell->setText(text);
         cell->setVisible(!text.isEmpty());
     };
-    set(protocolCell_, page ? page->property("protocol").toString() : QString());
-    set(addressCell_, page ? page->property("address").toString() : QString());
+    set(protocolCell_, protocolOf(page));
+    set(addressCell_, sessionOf(page) ? sessionOf(page)->property("address").toString() : QString());
     set(sizeCell_, size);
     set(scaleCell_, scale);
     set(fpsCell_, fps);
@@ -3192,13 +3216,15 @@ void MainWindow::reattach(QWidget* detached)
 
 QList<QAction*> MainWindow::sessionTools(QWidget* page) const
 {
-    const QString protocol = page ? page->property("protocol").toString() : QString();
-    if (!page || protocol == QLatin1String("Proxmox")) return {}; // a guest's settings: no session to act on
+    if (!page) return {};
+    const QString protocol = protocolOf(page);
+    auto* guest = qobject_cast<ProxmoxSettings*>(page);
     auto is = [&](std::initializer_list<const char*> names) {
         return std::any_of(names.begin(), names.end(), [&](const char* name) { return protocol == QLatin1String(name); });
     };
     QList<QAction*> tools; // nullptr: a separator
-    if (qobject_cast<VmConsole*>(page)) tools << page->actions() << nullptr; // its power buttons
+    if (qobject_cast<VmConsole*>(page) || guest) tools << page->actions() << nullptr; // its power buttons
+    if (guest && !guest->consoleShown()) return page->actions();
     tools << fullScreenAction_;
     if (page->findChild<RemoteView*>()) {
         tools << scaleAction_ << nullptr << screenshotAction_;
@@ -3246,10 +3272,10 @@ void MainWindow::updateSessionActions()
     fillSessionBar(sessionBar_, sessionTools(page));
     fillSessionBar(fullScreenBar_, sessionTools(page));
     QList<QAction*> tools = sessionTools(page); // the toolbar's, then what has no button, Disconnect last
-    if (!tools.isEmpty()) {
-        tools.resize(tools.size() - 2);
-        if (page->findChild<RemoteView*>()) tools << nullptr << viewOnlyAction_ << localCursorAction_;
-        if (page->property("protocol").toString() == QLatin1String("SSH") && terminalOf(page)) tools << nullptr << copyKeyAction_;
+    if (page) {
+        if (!tools.isEmpty() && tools.last() == disconnectAction_) tools.resize(tools.size() - 2);
+        if (tools.contains(screenshotAction_)) tools << nullptr << viewOnlyAction_ << localCursorAction_;
+        if (protocolOf(page) == QLatin1String("SSH") && terminalOf(page)) tools << nullptr << copyKeyAction_;
         tools << nullptr << detachAction_ << nullptr << disconnectAction_;
     }
     toolsMenu_->clear();
@@ -3268,8 +3294,8 @@ void MainWindow::updateSessionActions()
     filesAction_->setEnabled(terminal && terminal->sidePanel());
     copyKeyAction_->setEnabled(terminal && terminal->live() && dynamic_cast<rdc::SshTerminalSession*>(terminal->session()));
     filesAction_->setChecked(terminal && terminal->sidePanelShown());
-    usbAction_->setEnabled(view && currentPage()->property("protocol").toString() == QLatin1String("SPICE"));
-    relaunchAction_->setEnabled(view && currentPage()->property("protocol").toString() == QLatin1String("Moonlight"));
+    usbAction_->setEnabled(view && protocolOf(currentPage()) == QLatin1String("SPICE"));
+    relaunchAction_->setEnabled(view && protocolOf(currentPage()) == QLatin1String("Moonlight"));
     detachAction_->setEnabled(tabs_->count() > 0);
     splitMenu_->menuAction()->setEnabled(terminal && splitOf(terminal));
     fullScreenAction_->setEnabled(currentPage() || isFullScreen());
@@ -3454,6 +3480,7 @@ void MainWindow::applyFullScreen(bool on)
     fullScreenAction_->setText(on ? tr("Leave &Full Screen Mode") : tr("Switch to &Full Screen Mode"));
     fullScreenAction_->setIconText(on ? tr("Leave Full Screen") : tr("Full Screen"));
     fullScreenAction_->setIcon(icons::lucide(on ? "minimize" : "maximize"));
+    if (auto* guest = qobject_cast<ProxmoxSettings*>(tabPage())) guest->setFullScreen(on);
     if (on) {
         fullScreenPoll_.start();
     } else {

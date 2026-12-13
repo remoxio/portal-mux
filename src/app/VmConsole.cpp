@@ -41,6 +41,7 @@ VmConsole::VmConsole(Follow status, std::function<void()> start, Open openDispla
 
     connect(button_, &QToolButton::clicked, this, [this] {
         if (!shown_.isEmpty()) { // it runs, its console did not open: again
+            closed_ = false;
             shown_.clear();
             return follow();
         }
@@ -62,6 +63,7 @@ void VmConsole::follow()
     if (!s->display.isEmpty()) {
         starting_ = false;
         if (s->display != shown_) {
+            closed_ = false;
             dropDisplay();
             shown_ = s->display;
             openDisplay_(this);
@@ -70,13 +72,25 @@ void VmConsole::follow()
     } else {
         dropDisplay();
         shown_.clear();
+        closed_ = false;
     }
     name_->setText(s->name);
-    status_->setText(starting_ ? tr("Starting…") : !shown_.isEmpty() ? tr("Running. Opening its console…") : s->text);
+    status_->setText(starting_          ? tr("Starting…")
+                     : closed_          ? tr("Running. The button opens its console.")
+                     : !shown_.isEmpty() ? tr("Running. Opening its console…")
+                                         : s->text);
     button_->setEnabled(!starting_ && (s->startable || !shown_.isEmpty()));
     button_->setToolTip(shown_.isEmpty() ? tr("Start") : tr("Open its console"));
     button_->setAccessibleName(button_->toolTip());
     stack_->setCurrentWidget(power_);
+}
+
+void VmConsole::closeDisplay()
+{
+    if (!display_) return;
+    closed_ = true;
+    dropDisplay();
+    follow();
 }
 
 void VmConsole::startFailed()
