@@ -3224,7 +3224,7 @@ QList<QAction*> MainWindow::sessionTools(QWidget* page) const
     };
     QList<QAction*> tools; // nullptr: a separator
     if (qobject_cast<VmConsole*>(page) || guest) tools << page->actions() << nullptr; // its power buttons
-    if (guest && !guest->consoleShown()) return page->actions();
+    if (guest && !guest->consoleShown()) return tools << disconnectAction_; // closes its tab, the console too
     tools << fullScreenAction_;
     if (page->findChild<RemoteView*>()) {
         tools << scaleAction_ << nullptr << screenshotAction_;

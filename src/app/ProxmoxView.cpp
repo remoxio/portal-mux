@@ -164,7 +164,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
              {createVm_, createCt_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
-        if (selectedGuest()) return actions_.console->trigger();
+        if (selectedGuest()) return actions_.settings->trigger(); // its tab, on Summary; Console connects when its page is opened
         if (ProxmoxClient* c = selectedClient(); c && c->problem() != Problem::None) return fix(c);
         foldLater(tree_, tree_->indexFromItem(item));
     });
@@ -200,7 +200,7 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.console = make("monitor", tr("&Console"), [this](ProxmoxClient* client, const Guest& g) {
         emit openRequested(QString::fromStdString(client->server().id + "/" + g.key()));
     });
-    a.console->setToolTip(tr("Its tab: a VM's screen over SPICE when its display is SPICE, otherwise over VNC as the web console; "
+    a.console->setToolTip(tr("Its tab's Console page: a VM's screen over SPICE when its display is SPICE, otherwise over VNC as the web console; "
                              "a container's terminal; a power button while it is stopped"));
     a.start = make("play", tr("&Start"), control("start"));
     a.shutdown = make("power", tr("Shut &Down"), control("shutdown"));

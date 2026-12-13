@@ -3,7 +3,11 @@
 #include "app/PageRail.h"
 #include "app/Prompts.h"
 #include "app/ProxmoxBackups.h"
+#include "app/ProxmoxMonitor.h"
+#include "app/ProxmoxPermissions.h"
+#include "app/ProxmoxReplication.h"
 #include "app/ProxmoxSnapshots.h"
+#include "app/ProxmoxTasks.h"
 #include "app/ProxmoxFirewall.h"
 #include "app/ProxmoxClient.h"
 #include "app/ProxmoxForm.h"
@@ -165,9 +169,13 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, Ma
         addPage(QStringLiteral("cloudinit"), tr("Cloud-Init"), "cloud");
     }
     addPage(QStringLiteral("options"), tr("Options"), "settings");
+    addWidgetPage(tr("Task History"), "list", new ProxmoxTasks(client, guest_));
+    if (!container_ && !guest_.isTemplate) addWidgetPage(tr("Monitor"), "eye", new ProxmoxMonitor(client, guest_));
     addWidgetPage(tr("Backup"), "archive", new ProxmoxBackups(client, guest_));
+    addWidgetPage(tr("Replication"), "repeat", new ProxmoxReplication(client, guest_));
     if (!guest_.isTemplate) addWidgetPage(tr("Snapshots"), "rotate-ccw-clock", new ProxmoxSnapshots(client, guest_));
     addWidgetPage(tr("Firewall"), "brick-wall-fire", new ProxmoxFirewall(client, guest_));
+    addWidgetPage(tr("Permissions"), "lock-open", new ProxmoxPermissions(client, guest_));
     connect(rail_, &QListWidget::currentRowChanged, this, [this](int row) {
         for (int i = 0; i < stack_->count(); ++i) // only the shown page's width counts: the scroll bar is for it alone
             stack_->widget(i)->setSizePolicy(i == row ? QSizePolicy::Preferred : QSizePolicy::Ignored, QSizePolicy::Preferred);

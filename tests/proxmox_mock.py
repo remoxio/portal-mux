@@ -103,6 +103,14 @@ RULE_KEYS = ("type", "action", "macro", "iface", "proto", "source", "dest", "spo
 TEMPLATES = {"local": ["local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst", "local:vztmpl/alpine-3.20-default_20240908_amd64.tar.xz"]}
 ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
 TASKS = {}  # upid: (ends at, exit status)
+TASK_STARTS = {}  # upid: started at
+REPLICATION = {"100-0": dict(id="100-0", type="local", guest=100, jobnum=0, target="pve2", source="pve1", schedule="*/15", comment="to the second node")}
+REPLICATION_STATE = {"100-0": dict(last_sync=int(time.time()) - 600, next_sync=int(time.time()) + 300, duration=2.31, fail_count=0)}
+ACL = [dict(path="/vms/100", type="user", ugid="alice@pve", roleid="PVEVMUser", propagate=1),
+       dict(path="/", type="group", ugid="admins", roleid="Administrator", propagate=1)]
+USERS = [dict(userid="root@pam", tokens=[dict(tokenid="rdc")]), dict(userid="alice@pve", tokens=[])]
+ACCESS_GROUPS = [dict(groupid="admins", comment="")]
+ROLES = [dict(roleid=r) for r in ("Administrator", "NoAccess", "PVEAuditor", "PVEVMAdmin", "PVEVMUser")]
 lock = threading.Lock()
 
 
@@ -205,10 +213,35 @@ def guest_config_text(vmid):
     return "".join(f"{k}: {v}\n" for k, v in CONFIGS.get(vmid, {}).items() if k != "description") + "#qmdump#map:scsi0:drive-scsi0:local-lvm:raw:\n"
 
 
-def task(node, vmid, kind, exitstatus="OK"):
+def task(node, vmid, kind, exitstatus="OK", started=None, lasts=1.5):
     upid = f"UPID:{node}:{secrets.token_hex(4).upper()}:{kind}:{vmid}:root@pam:"
-    TASKS[upid] = (time.time() + 1.5, exitstatus)
+    TASK_STARTS[upid] = started or time.time()
+    TASKS[upid] = (TASK_STARTS[upid] + lasts, exitstatus)
     return upid
+
+
+def task_info(upid):  # as GET …/tasks lists one
+    _, node, pid, kind, vmid, user, _ = upid.split(":")
+    ends, exitstatus = TASKS[upid]
+    info = dict(upid=upid, node=node, pid=int(pid, 16), type=kind, id=vmid, user=user, starttime=int(TASK_STARTS[upid]))
+    if time.time() >= ends:
+        info.update(endtime=int(ends), status=exitstatus)
+    return info
+
+
+def task_log(upid):
+    info = task_info(upid)
+    lines = [f"starting {info['type']} of {info['id']}"]
+    lines += [f"progress {min(99, i * 5)}%" for i in range(1, int(time.time() - TASK_STARTS[upid]) // 2 + 1)][:20]
+    if "endtime" in info:
+        lines.append("TASK OK" if info["status"] == "OK" else f"TASK ERROR: {info['status']}")
+    return [dict(n=i + 1, t=t) for i, t in enumerate(lines)]
+
+
+SEEDED = time.time()  # some history for VM 100's Task History: done, failed, one still running
+task("pve1", 100, "qmstart", started=SEEDED - 86400)
+task("pve1", 100, "vzdump", "job errors", started=SEEDED - 7200, lasts=40)
+task("pve1", 100, "vzdump", started=SEEDED - 30, lasts=3600)
 
 
 def make_certs(d):
@@ -422,8 +455,103 @@ class Api(http.server.BaseHTTPRequestHandler):
             return {"proto": "missing property - 'proto' is required with 'dport' or 'sport'"}
         return None
 
+    def pages(self, method, form):
+        """Task History, Monitor, Replication and Permissions; True when it answered."""
+        url = urllib.parse.urlsplit(self.path)
+        path, parts, query = url.path, url.path.split("/"), dict(urllib.parse.parse_qsl(url.query))
+        with lock:
+            if method == "GET" and len(parts) == 6 and parts[3] == "nodes" and parts[5] == "tasks":
+                vmid = query.get("vmid")
+                rows = [task_info(u) for u in TASKS if u.split(":")[1] == parts[4] and (not vmid or u.split(":")[4] == vmid)]
+                rows.sort(key=lambda t: -t["starttime"])
+                self.reply(200, rows[: int(query.get("limit", 50))])
+            elif len(parts) >= 7 and parts[3] == "nodes" and parts[5] == "tasks" and urllib.parse.unquote(parts[6]) not in TASKS:
+                self.reply(500, message=f"no such task '{urllib.parse.unquote(parts[6])}'\n")
+            elif method == "GET" and len(parts) == 8 and parts[3] == "nodes" and parts[5] == "tasks" and parts[7] == "log":
+                self.reply(200, task_log(urllib.parse.unquote(parts[6])))
+            elif method == "DELETE" and len(parts) == 7 and parts[3] == "nodes" and parts[5] == "tasks":
+                upid = urllib.parse.unquote(parts[6])
+                if time.time() < TASKS[upid][0]:
+                    TASKS[upid] = (time.time(), "interrupted by signal")
+                self.reply(200, None)
+            elif method == "POST" and len(parts) == 8 and parts[3] == "nodes" and parts[7] == "monitor":
+                g = GUESTS.get(int(parts[6]))
+                command = form.get("command", "")
+                if not g or g["status"] != "running":
+                    self.reply(500, message=f"VM {parts[6]} not running\n")
+                elif command == "help":
+                    self.reply(200, "info [subcommand] -- show various information about the system state\nhelp|? [cmd] -- show the help\n")
+                elif command == "info status":
+                    self.reply(200, "VM status: running\n")
+                else:
+                    self.reply(200, f"unknown command: '{command.split(' ')[0]}'\n")
+            elif method == "GET" and len(parts) == 6 and parts[3] == "nodes" and parts[5] == "replication":
+                guest = query.get("guest")
+                self.reply(200, [dict(j, **REPLICATION_STATE.get(j["id"], {})) for j in REPLICATION.values()
+                                 if j["source"] == parts[4] and (not guest or str(j["guest"]) == guest)])
+            elif method == "GET" and len(parts) == 8 and parts[3] == "nodes" and parts[5] == "replication" and parts[7] == "log":
+                self.reply(200, [dict(n=1, t=f"{time.strftime('%Y-%m-%d %H:%M:%S')} {parts[6]}: start replication job"),
+                                 dict(n=2, t=f"{time.strftime('%Y-%m-%d %H:%M:%S')} {parts[6]}: end replication job")])
+            elif method == "POST" and len(parts) == 8 and parts[3] == "nodes" and parts[5] == "replication" and parts[7] == "schedule_now":
+                REPLICATION_STATE.setdefault(parts[6], {})["next_sync"] = int(time.time())
+                self.reply(200, None)
+            elif path == "/api2/json/cluster/replication":
+                if method == "GET":
+                    return self.reply(200, list(REPLICATION.values())) or True
+                m = re.fullmatch(r"(\d+)-(\d+)", form.get("id", ""))
+                if not m:
+                    return self.reply(400, reason="Parameter verification failed.", errors={"id": "invalid format"}) or True
+                if form["id"] in REPLICATION:
+                    return self.reply(500, message=f"replication job '{form['id']}' already exists\n") or True
+                g = GUESTS.get(int(m.group(1)))
+                if form.get("target") not in NODES or (g and form["target"] == g["node"]):
+                    return self.reply(500, message=f"target '{form.get('target')}' is the local node or unknown\n") or True
+                REPLICATION[form["id"]] = dict({k: v for k, v in form.items() if k != "disable"}, guest=int(m.group(1)), jobnum=int(m.group(2)),
+                                               source=g["node"] if g else "pve1", **({"disable": 1} if form.get("disable") == "1" else {}))
+                print("replication: add", form, flush=True)
+                self.reply(200, None)
+            elif parts[1:5] == ["api2", "json", "cluster", "replication"] and len(parts) == 6:
+                job = REPLICATION.get(parts[5])
+                if not job:
+                    return self.reply(500, message=f"replication job '{parts[5]}' does not exist\n") or True
+                if method == "DELETE":
+                    del REPLICATION[parts[5]]
+                else:
+                    for k in filter(None, form.pop("delete", "").split(",")):
+                        job.pop(k, None)
+                    job.update({k: (1 if k == "disable" else v) for k, v in form.items()})
+                    print("replication: edit", parts[5], job, flush=True)
+                self.reply(200, None)
+            elif method == "GET" and path == "/api2/json/access/acl":
+                self.reply(200, ACL)
+            elif method == "GET" and path == "/api2/json/access/users":
+                self.reply(200, USERS if query.get("full") == "1" else [{"userid": u["userid"]} for u in USERS])
+            elif method == "GET" and path == "/api2/json/access/groups":
+                self.reply(200, ACCESS_GROUPS)
+            elif method == "GET" and path == "/api2/json/access/roles":
+                self.reply(200, ROLES)
+            elif method == "PUT" and path == "/api2/json/access/acl":
+                roles = form.get("roles", "").split(",")
+                if any(r not in [x["roleid"] for x in ROLES] for r in roles):
+                    return self.reply(500, message=f"role '{roles[0]}' does not exist\n") or True
+                kinds = {"users": "user", "groups": "group", "tokens": "token"}
+                for param, kind in kinds.items():
+                    for who in filter(None, form.get(param, "").split(",")):
+                        for role in roles:
+                            entry = dict(path=form["path"], type=kind, ugid=who, roleid=role)
+                            ACL[:] = [a for a in ACL if {k: a[k] for k in entry} != entry]
+                            if form.get("delete") != "1":
+                                ACL.append(dict(entry, propagate=int(form.get("propagate", "1"))))
+                print("acl:", form, flush=True)
+                self.reply(200, None)
+            else:
+                return False
+        return True
+
     def do_GET(self):
         if not self.auth(False):
+            return
+        if self.pages("GET", {}):
             return
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.split("/")
@@ -470,9 +598,11 @@ class Api(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, status)
         if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "tasks" and parts[7] == "status":
             with lock:
-                ends, exitstatus = TASKS.get(urllib.parse.unquote(parts[6]), (0, "no such task"))
+                upid = urllib.parse.unquote(parts[6])
+                ends, exitstatus = TASKS.get(upid, (0, "no such task"))
                 running = time.time() < ends
-                return self.reply(200, {"status": "running" if running else "stopped", **({} if running else {"exitstatus": exitstatus})})
+                info = {k: v for k, v in task_info(upid).items() if k not in ("status", "endtime")} if upid in TASKS else {}
+                return self.reply(200, {**info, "status": "running" if running else "stopped", **({} if running else {"exitstatus": exitstatus})})
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "storage":
             content = dict(urllib.parse.parse_qsl(url.query)).get("content", "iso")
             if content == "iso":
@@ -679,6 +809,8 @@ class Api(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"username": "root@pam", "ticket": TICKET, "CSRFPreventionToken": CSRF})
         if not self.auth(True):
             return
+        if self.pages("POST", form):
+            return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             return self.firewall("POST", parts[6], parts[8:], form)
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "vzdump":
@@ -853,6 +985,8 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
+        if self.pages("PUT", form):
+            return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             return self.firewall("PUT", parts[6], parts[8:], form)
         if len(parts) >= 9 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
@@ -908,6 +1042,8 @@ class Api(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self):
         parts = self.path.split("/")
         if not self.auth(True):
+            return
+        if self.pages("DELETE", {}):
             return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             url = urllib.parse.urlsplit(self.path)
