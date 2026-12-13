@@ -649,6 +649,12 @@ static void proxmoxTests()
                                                    R"({"volid":"local:backup/b.vma.zst","ctime":200,"protected":1,"notes":"n","verification":{"state":"ok"}}]})");
         assert(backups.size() == 2 && backups[0].volid == "local:backup/b.vma.zst" && backups[0].isProtected && backups[0].notes == "n");
         assert(backups[0].verified == "ok" && !backups[1].isProtected && backups[1].size == 5);
+        const auto ok = proxmox::migrateCheck(R"({"data":{"running":0,"allowed_nodes":["pve2"],"local_disks":[{"volid":"local-lvm:vm-101-disk-0","size":1073741824},)"
+                                              R"({"volid":"local-lvm:vm-101-cloudinit","cdrom":1}],"local_resources":[]}})", 101, "pve2");
+        assert(ok.errors.isEmpty() && ok.localDisks && ok.warnings.size() == 1 && ok.warnings[0].contains("vm-101-disk-0 (1.00 GiB)"));
+        const auto refused = proxmox::migrateCheck(R"({"data":{"running":0,"allowed_nodes":[],"not_allowed_nodes":{"pve2":{"unavailable_storages":["local-lvm"]}},)"
+                                                   R"("local_disks":[{"volid":"local:iso/x.iso","cdrom":1}],"local_resources":["hostpci0"]}})", 101, "pve2");
+        assert(refused.errors.size() == 3 && refused.errors[0].contains("(local-lvm)") && refused.errors[1].contains("hostpci0") && !refused.localDisks);
     }
     const auto ctRows = proxmox::configRows(R"({"data":[{"key":"rootfs","value":"local:8"},{"key":"mp0","value":"local:1,mp=/a"},
         {"key":"hostname","value":"c"},{"key":"swap","value":512},{"key":"memory","value":1024},{"key":"net0","value":"name=eth0"}]})", nullptr);

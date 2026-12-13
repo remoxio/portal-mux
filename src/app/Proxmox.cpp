@@ -521,4 +521,35 @@ std::vector<Backup> parseBackups(const QByteArray& json)
     return out;
 }
 
+MigrateCheck migrateCheck(const QByteArray& json, int vmid, const QString& target)
+{
+    auto tr = [](const char* text) { return QCoreApplication::translate("Proxmox", text); };
+    const QJsonObject o = data(json, nullptr).toObject();
+    MigrateCheck out;
+    const bool running = o.value(QLatin1String("running")).toVariant().toBool();
+    const QJsonArray allowed = o.value(QLatin1String("allowed_nodes")).toArray();
+    if (!running && o.contains(QLatin1String("allowed_nodes")) && !allowed.contains(target)) {
+        QStringList missing;
+        for (const QJsonValue& v : o.value(QLatin1String("not_allowed_nodes")).toObject().value(target).toObject().value(QLatin1String("unavailable_storages")).toArray())
+            missing << v.toString();
+        out.errors << tr("Storage (%1) not available on selected target. Start VM to use live storage migration or select other target node.").arg(missing.join(QStringLiteral(", ")));
+    }
+    QStringList local;
+    for (const QJsonValue& v : o.value(QLatin1String("local_resources")).toArray()) local << v.toString();
+    if (!local.isEmpty()) out.errors << tr("Cannot migrate VM with local resources: %1").arg(local.join(QStringLiteral(", ")));
+    for (const QJsonValue& v : o.value(QLatin1String("local_disks")).toArray()) {
+        const QJsonObject d = v.toObject();
+        const QString volid = d.value(QLatin1String("volid")).toString();
+        if (d.value(QLatin1String("cdrom")).toVariant().toBool()) {
+            if (!volid.contains(QStringLiteral("vm-%1-cloudinit").arg(vmid))) out.errors << tr("Cannot migrate VM with local CD/DVD");
+            continue;
+        }
+        const long long size = d.value(QLatin1String("size")).toVariant().toLongLong();
+        out.warnings << tr("Migration with local disk might take long: %1%2").arg(volid, size ? QStringLiteral(" (%1)").arg(humanSize(size)) : QString());
+        out.localDisks = true;
+    }
+    out.errors.removeDuplicates();
+    return out;
+}
+
 } // namespace proxmox

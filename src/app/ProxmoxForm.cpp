@@ -309,4 +309,56 @@ void putHead(Props& p, const QComboBox* box, const QString& name)
     if (changed(box)) setHead(p, name, picked(box));
 }
 
+
+Items choicesOf(const QString& key, bool container)
+{
+    if (key == QLatin1String("bios")) return items({{"", QT_TR_NOOP("Default (SeaBIOS)")}, {"seabios", "SeaBIOS"}, {"ovmf", QT_TR_NOOP("OVMF (UEFI)")}});
+    if (key == QLatin1String("scsihw"))
+        return items({{"", QT_TR_NOOP("Default (LSI 53C895A)")}, {"lsi", "LSI 53C895A"}, {"lsi53c810", "LSI 53C810"}, {"virtio-scsi-pci", "VirtIO SCSI"},
+                      {"virtio-scsi-single", "VirtIO SCSI single"}, {"megasas", "MegaRAID SAS 8708EM2"}, {"pvscsi", "VMware PVSCSI"}});
+    if (key == QLatin1String("ostype") && container)
+        return items({{"debian", "Debian"}, {"ubuntu", "Ubuntu"}, {"devuan", "Devuan"}, {"alpine", "Alpine"}, {"archlinux", "Arch Linux"},
+                      {"centos", "CentOS, Rocky, AlmaLinux"}, {"fedora", "Fedora"}, {"opensuse", "openSUSE"}, {"gentoo", "Gentoo"}, {"nixos", "NixOS"},
+                      {"unmanaged", QT_TR_NOOP("Unmanaged")}});
+    if (key == QLatin1String("ostype"))
+        return items({{"other", QT_TR_NOOP("Other")}, {"win11", "Microsoft Windows 11/2022/2025"}, {"win10", "Microsoft Windows 10/2016/2019"},
+                      {"win8", "Microsoft Windows 8.x/2012/2012r2"}, {"win7", "Microsoft Windows 7/2008r2"}, {"wvista", "Microsoft Windows Vista/2008"},
+                      {"w2k8", "Microsoft Windows 2008"}, {"w2k3", "Microsoft Windows 2003"}, {"w2k", "Microsoft Windows 2000"},
+                      {"wxp", "Microsoft Windows XP"}, {"l26", "Linux 6.x - 2.6 Kernel"}, {"l24", "Linux 2.4 Kernel"}, {"solaris", "Solaris Kernel"}});
+    if (key == QLatin1String("arch"))
+        return items({{"amd64", "amd64"}, {"i386", "i386"}, {"arm64", "arm64"}, {"armhf", "armhf"}, {"riscv64", "riscv64"}, {"riscv32", "riscv32"}});
+    if (key == QLatin1String("cmode"))
+        return items({{"tty", "tty"}, {"console", "console"}, {"shell", "shell"}});
+    if (key == QLatin1String("citype"))
+        return items({{"", QT_TR_NOOP("Default")}, {"nocloud", "NoCloud"}, {"configdrive2", "ConfigDrive2"}, {"opennebula", "OpenNebula"}});
+    if (key == QLatin1String("cache"))
+        return items({{"", QT_TR_NOOP("Default (No cache)")}, {"directsync", QT_TR_NOOP("Direct sync")}, {"writethrough", QT_TR_NOOP("Write through")},
+                      {"writeback", QT_TR_NOOP("Write back")}, {"unsafe", QT_TR_NOOP("Write back (unsafe)")}, {"none", QT_TR_NOOP("No cache")}});
+    if (key == QLatin1String("model"))
+        return items({{"virtio", QT_TR_NOOP("VirtIO (paravirtualized)")}, {"e1000", "Intel E1000"}, {"e1000e", "Intel E1000E"},
+                      {"rtl8139", "Realtek RTL8139"}, {"vmxnet3", "VMware vmxnet3"}});
+    if (key == QLatin1String("vga")) return displayTypes();
+    return {};
+}
+
+Items displayTypes()
+{
+    return items({{"", QT_TR_NOOP("Default")}, {"std", QT_TR_NOOP("Standard VGA")}, {"vmware", QT_TR_NOOP("VMware compatible")}, {"qxl", "SPICE"},
+                  {"qxl2", QT_TR_NOOP("SPICE dual monitor")}, {"qxl3", QT_TR_NOOP("SPICE three monitors")}, {"qxl4", QT_TR_NOOP("SPICE four monitors")},
+                  {"virtio", "VirtIO-GPU"}, {"virtio-gl", "VirGL GPU"}, {"cirrus", "Cirrus Logic"}, {"serial0", QT_TR_NOOP("Serial terminal 0")},
+                  {"serial1", QT_TR_NOOP("Serial terminal 1")}, {"serial2", QT_TR_NOOP("Serial terminal 2")}, {"serial3", QT_TR_NOOP("Serial terminal 3")},
+                  {"none", QT_TR_NOOP("None")}});
+}
+
+QComboBox* storageGrid(const std::vector<proxmox::Storage>& storages, const QString& current)
+{
+    std::vector<GridRow> rows;
+    for (const proxmox::Storage& s : storages)
+        rows.push_back({s.name, {s.name, s.type, s.avail > 0 ? proxmox::humanSize(s.avail) : QString(), s.total > 0 ? proxmox::humanSize(s.total) : QString()}});
+    const QString tr0 = QCoreApplication::translate("ProxmoxConfigDialog", "Name");
+    return grid({tr0, QCoreApplication::translate("ProxmoxConfigDialog", "Type"), QCoreApplication::translate("ProxmoxConfigDialog", "Available"),
+                 QCoreApplication::translate("ProxmoxConfigDialog", "Size")},
+                rows, current.isEmpty() && !storages.empty() ? storages.front().name : current);
+}
+
 } // namespace proxmox::form

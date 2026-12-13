@@ -54,13 +54,14 @@ private:
     void rebuild();
     using Target = std::function<std::pair<ProxmoxClient*, std::optional<proxmox::Guest>>()>;
     struct Actions {
-        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *summary, *settings, *backup, *snapshots;
+        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *summary, *settings, *backup, *snapshots, *clone, *toTemplate, *migrate, *destroy;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one guest's tab
     void updateActions();
     void updateActions(const Actions& a, const std::optional<proxmox::Guest>& g) const;
     ProxmoxClient* selectedClient() const;
     std::optional<proxmox::Guest> selectedGuest() const;
+    QString selectedNode() const; // the node row's, a guest's, or the server's first online one
     std::pair<ProxmoxClient*, std::optional<proxmox::Guest>> find(const QString& key) const;
     void act(ProxmoxClient* client, const proxmox::Guest& guest, const QString& action);
     void refreshAll();
@@ -85,6 +86,6 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_;
+    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_;
     int following_ = 0; // open tabs: poll while the view is hidden too
 };

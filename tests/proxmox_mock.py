@@ -85,6 +85,7 @@ BACKUPS = {  # storage: its backups
 }
 SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
 CURRENT = {100: "before-update"}
+TEMPLATES = {"local": ["local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst", "local:vztmpl/alpine-3.20-default_20240908_amd64.tar.xz"]}
 ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
 TASKS = {}  # upid: (ends at, exit status)
 lock = threading.Lock()
@@ -266,6 +267,21 @@ class Api(http.server.BaseHTTPRequestHandler):
             return
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.split("/")
+        if url.path == "/api2/json/cluster/nextid":
+            with lock:
+                return self.reply(200, str(next(i for i in range(100, 1000000) if i not in GUESTS)))
+        if len(parts) == 8 and parts[3] == "nodes" and parts[7] == "migrate":
+            with lock:
+                vmid, target = int(parts[6]), dict(urllib.parse.parse_qsl(url.query)).get("target", "")
+                g, config = GUESTS.get(vmid), CONFIGS.get(int(parts[6]), {})
+                if not g:
+                    return self.reply(500, message=f"VM {vmid} does not exist\n")
+                local = [dict(volid=volume(v), size=8 << 30, **({"cdrom": 1} if "media=cdrom" in v else {})) for k, v in config.items()
+                         if DRIVE.fullmatch(k) and volume(v).split(":")[0] in ("local", "local-lvm")]
+                pinned = [k for k in config if k.startswith("hostpci") or (k.startswith("usb") and "spice" not in str(config[k]))]
+                return self.reply(200, {"running": int(g["status"] == "running"), "allowed_nodes": [] if local else [n for n in NODES if n != g["node"]],
+                                        "not_allowed_nodes": {n: {"unavailable_storages": ["local-lvm"]} for n in NODES if n != g["node"] and local},
+                                        "local_disks": [d for d in local if "none" not in d["volid"]], "local_resources": pinned})
         if url.path == "/api2/json/cluster/resources":
             with lock:
                 return self.reply(200, resources())
@@ -313,6 +329,8 @@ class Api(http.server.BaseHTTPRequestHandler):
             return self.reply(200, [{"iface": b, "type": "bridge", "active": 1} for b in BRIDGES])
         if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
             q = dict(urllib.parse.parse_qsl(url.query))
+            if q.get("content") == "vztmpl":
+                return self.reply(200, [{"volid": v, "content": "vztmpl", "format": "tzst", "size": 120 << 20} for v in TEMPLATES.get(parts[6], [])])
             if q.get("content") == "backup":
                 with lock:
                     return self.reply(200, [dict(b, content="backup") for b in BACKUPS.get(parts[6], []) if not q.get("vmid") or str(b["vmid"]) == q["vmid"]])
@@ -530,6 +548,22 @@ class Api(http.server.BaseHTTPRequestHandler):
                 if form.get("start") == "1" and g:
                     g["status"] = "running"
                 return self.reply(200, task(parts[4], vmid, "qmrestore" if kind == "qemu" else "vzrestore"))
+        if len(parts) == 6 and parts[3] == "nodes" and parts[5] in ("qemu", "lxc"):
+            with lock:
+                vmid, kind = int(form.get("vmid", 0)), parts[5]
+                if vmid in GUESTS:
+                    return self.reply(500, message=f"unable to create VM {vmid} - VM {vmid} already exists on node '{GUESTS[vmid]['node']}'\n")
+                if kind == "lxc" and not any(form.get("ostemplate") in t for t in TEMPLATES.values()):
+                    return self.reply(500, message=f"volume '{form.get('ostemplate')}' does not exist\n")
+                start = form.pop("start", None) == "1"
+                config = {k: v for k, v in form.items() if k not in ("vmid", "ostemplate", "password", "ssh-public-keys", "start")}
+                GUESTS[vmid] = dict(type=kind, node=parts[4], name=form.get("name") or form.get("hostname") or f"{'VM' if kind == 'qemu' else 'CT'} {vmid}",
+                                    status="running" if start else "stopped", spice=False)
+                CONFIGS[vmid] = {}
+                for k, v in config.items():
+                    CONFIGS[vmid][k] = allocate(vmid, k, v, kind)
+                print("create:", kind, vmid, form, flush=True)
+                return self.reply(200, task(parts[4], vmid, "qmcreate" if kind == "qemu" else "vzcreate"))
         if len(parts) >= 8 and parts[3] == "nodes":
             node, kind, vmid = parts[4], parts[5], int(parts[6])
             with lock:
@@ -550,6 +584,33 @@ class Api(http.server.BaseHTTPRequestHandler):
                     elif action not in ("reboot", "reset", "suspend", "resume"):
                         return self.reply(501, reason=f"Method 'POST {self.path}' not implemented")
                     return self.reply(200, f"UPID:{node}:0001:{action}:{vmid}:root@pam:")
+                if parts[7] == "clone":
+                    newid = int(form.get("newid", 0))
+                    if newid in GUESTS:
+                        return self.reply(500, message=f"unable to create VM {newid}: config file already exists\n")
+                    if not g.get("template") and form.get("full") != "1":
+                        return self.reply(500, message="Linked clone feature is not supported for drive 'scsi0'\n")
+                    target = form.get("target", node)
+                    GUESTS[newid] = dict(type=kind, node=target, name=form.get("name") or form.get("hostname") or f"Copy-of-VM-{g['name']}", status="stopped", spice=False)
+                    CONFIGS[newid] = {k: (v.replace(f"-{vmid}-", f"-{newid}-") if DRIVE.fullmatch(k) else v) for k, v in CONFIGS[vmid].items() if k != "template"}
+                    print("clone:", vmid, "->", newid, form, flush=True)
+                    return self.reply(200, task(node, vmid, "qmclone"))
+                if parts[7] == "template":
+                    if g["status"] == "running":
+                        return self.reply(500, message="you can't convert a running VM to a template\n")
+                    g["template"] = 1
+                    CONFIGS[vmid]["template"] = 1
+                    print("template:", vmid, flush=True)
+                    return self.reply(200, task(node, vmid, "qmtemplate") if kind == "qemu" else None)
+                if parts[7] == "migrate":
+                    target = form.get("target", "")
+                    if target not in NODES or target == node:
+                        return self.reply(500, message=f"target is local node or unknown node '{target}'\n")
+                    if g["status"] == "running" and kind == "qemu" and form.get("online") != "1":
+                        return self.reply(500, message="can't migrate running VM without --online\n")
+                    g["node"] = target
+                    print("migrate:", vmid, node, "->", target, form, flush=True)
+                    return self.reply(200, task(node, vmid, "qmigrate"))
                 if parts[7] == "snapshot":
                     snaps = SNAPSHOTS.setdefault(vmid, [])
                     if g.get("template"):
@@ -683,6 +744,19 @@ class Api(http.server.BaseHTTPRequestHandler):
                 backups.remove(b)
                 print("content: delete", volid, flush=True)
                 return self.reply(200, task(parts[4], b["vmid"], "imgdel"))
+        if len(parts) == 7 and parts[3] == "nodes" and parts[5] in ("qemu", "lxc"):
+            path, _, query = parts[6].partition("?")
+            vmid, q = int(path), dict(urllib.parse.parse_qsl(query))
+            with lock:
+                g = GUESTS.get(vmid)
+                if not g:
+                    return self.reply(500, message=f"Configuration file 'nodes/{parts[4]}/qemu-server/{vmid}.conf' does not exist\n")
+                if g["status"] == "running":
+                    return self.reply(500, message=f"VM {vmid} is running - destroy failed\n")
+                del GUESTS[vmid]
+                CONFIGS.pop(vmid, None)
+                print("destroy:", vmid, q, flush=True)
+                return self.reply(200, task(parts[4], vmid, "qmdestroy"))
         if len(parts) != 9 or parts[3] != "nodes" or parts[7] != "snapshot":
             return self.reply(501, reason=f"Method 'DELETE {self.path}' not implemented")
         with lock:

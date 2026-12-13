@@ -126,5 +126,11 @@ struct Backup {
     bool isProtected = false, encrypted = false;
 };
 std::vector<Backup> parseBackups(const QByteArray& json); // newest first
+// GET …/qemu/{vmid}/migrate?target=…: what stops a migration to target, and what only warns, as the web UI words them
+struct MigrateCheck {
+    QStringList errors, warnings;
+    bool localDisks = false; // with-local-disks=1 needed
+};
+MigrateCheck migrateCheck(const QByteArray& json, int vmid, const QString& target);
 
 } // namespace proxmox

@@ -7,6 +7,7 @@
 #include "app/Prompts.h"
 #include "app/ProxmoxClient.h"
 #include "app/ProxmoxEditor.h"
+#include "app/ProxmoxGuestActions.h"
 #include "app/ProxmoxTerminal.h"
 #include "app/WebSocketTunnel.h"
 
@@ -149,9 +150,19 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         s->setSeparator(true);
         return s;
     };
+    auto report = [this](const QString& text) { emit message(text); };
+    createVm_ = make("monitor", tr("Create &VM…"), [this, report] {
+        if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::createVm(c, selectedNode(), this, report);
+    });
+    createVm_->setToolTip(tr("A new virtual machine on this node, as the web UI's wizard"));
+    createCt_ = make("box", tr("Create &CT…"), [this, report] {
+        if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::createCt(c, selectedNode(), this, report);
+    });
+    createCt_->setToolTip(tr("A new container on this node, from a template"));
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
-             {a.console, a.summary, a.settings, a.backup, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot, separator(), a.stop, a.reset},
-             {web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
+             {a.console, a.summary, a.settings, a.backup, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot,
+              separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
+             {createVm_, createCt_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedGuest()) return actions_.console->trigger();
         if (ProxmoxClient* c = selectedClient(); c && c->problem() != Problem::None) return fix(c);
@@ -207,6 +218,15 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.backup->setToolTip(tr("Its backups: back it up now, restore one"));
     a.snapshots = make("rotate-ccw-clock", tr("S&napshots…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editSnapshots(client, g, this); });
     a.snapshots->setToolTip(tr("Take one, go back to one, delete them"));
+    auto report = [this](const QString& text) { emit message(text); };
+    a.clone = make("copy", tr("C&lone…"), [this, report](ProxmoxClient* client, const Guest& g) { proxmox::cloneGuest(client, g, this, report); });
+    a.toTemplate = make("layout-template", tr("Convert to &Template…"), [this, report](ProxmoxClient* client, const Guest& g) {
+        proxmox::convertToTemplate(client, g, this, report);
+    });
+    a.migrate = make("arrow-right-left", tr("&Migrate…"), [this, report](ProxmoxClient* client, const Guest& g) { proxmox::migrateGuest(client, g, this, report); });
+    a.migrate->setToolTip(tr("Move it to another node of the cluster"));
+    a.destroy = make("trash", tr("Remo&ve…"), [this, report](ProxmoxClient* client, const Guest& g) { proxmox::removeGuest(client, g, this, report); });
+    a.destroy->setToolTip(tr("Delete it and its disks, after typing its ID"));
     return a;
 }
 
@@ -528,10 +548,25 @@ std::optional<Guest> ProxmoxView::selectedGuest() const
     return std::nullopt;
 }
 
+QString ProxmoxView::selectedNode() const
+{
+    const QTreeWidgetItem* item = tree_->currentItem();
+    const ProxmoxClient* c = selectedClient();
+    if (!item || !c) return {};
+    const QString key = item->data(0, KeyRole).toString();
+    if (key.startsWith(QLatin1String("node:"))) return key.section(QLatin1Char('/'), 1);
+    if (const auto g = selectedGuest()) return QString::fromStdString(g->node);
+    for (const proxmox::Node& n : c->resources().nodes)
+        if (n.online) return QString::fromStdString(n.name);
+    return {};
+}
+
 void ProxmoxView::updateActions()
 {
     updateActions(actions_, selectedGuest());
     for (QAction* a : {edit_, remove_}) a->setEnabled(selectedClient());
+    const bool healthy = selectedClient() && selectedClient()->problem() == Problem::None && !selectedNode().isEmpty();
+    for (QAction* a : {createVm_, createCt_}) a->setEnabled(healthy);
     web_->setEnabled(selectedClient() || clients_.size() == 1);
     refresh_->setEnabled(!clients_.empty());
 }
@@ -550,6 +585,11 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.resume->setEnabled(g && !stopped && !g->isTemplate); // paused shows as running
     for (QAction* x : {a.summary, a.settings, a.backup}) x->setEnabled(g.has_value());
     a.snapshots->setEnabled(g && !g->isTemplate);
+    a.clone->setEnabled(g.has_value());
+    a.toTemplate->setEnabled(stopped);
+    a.migrate->setEnabled(g.has_value());
+    a.destroy->setEnabled(g && (stopped || g->isTemplate));
+    a.destroy->setToolTip(g && !stopped && !g->isTemplate ? tr("Stop it first") : tr("Delete it and its disks, after typing its ID"));
 }
 
 void ProxmoxView::act(ProxmoxClient* client, const Guest& guest, const QString& action)
