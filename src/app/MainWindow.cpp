@@ -604,10 +604,11 @@ MainWindow::MainWindow(QWidget* parent)
         });
     }
 #endif
-    addToggle(sidebarAction_, tr("Show &Sidebar"), "sidebar");
-    addToggle(statusBarAction_, tr("Show Stat&us Bar"), "statusBar");
     addToggle(tabBarAction_, tr("Show Ta&b Bar"), "tabBar");
+    addToggle(statusBarAction_, tr("Show Stat&us Bar"), "statusBar");
     view->addSeparator();
+    addToggle(sidebarAction_, tr("Show &Sidebar"), "sidebar");
+    QAction* viewsEnd = view->addSeparator(); // the sidebar views' toggles go before it
     if (qEnvironmentVariableIsSet("PORTAL_MUX_TEST_PATTERN")) view->addAction(tr("Open Test &Pattern"), this, &MainWindow::openTestPattern); // development
     usbAction_ = new QAction(icons::lucide("usb"), tr("&USB Devices…"), this);
     usbAction_->setToolTip(tr("Hand this computer's USB devices to the VM (SPICE)"));
@@ -808,7 +809,7 @@ MainWindow::MainWindow(QWidget* parent)
         inMenu->setChecked(shown->isChecked());
         connect(inMenu, &QAction::toggled, shown, &QAction::setChecked);
         connect(shown, &QAction::toggled, inMenu, &QAction::setChecked);
-        view->insertAction(statusBarAction_, inMenu);
+        view->insertAction(viewsEnd, inMenu);
         viewToggles_ << inMenu;
     };
     connect(activityBar_, &ActivityBar::clicked, this, [this](int view) {
@@ -3457,7 +3458,10 @@ void MainWindow::applySidebarLayout()
 QMenu* MainWindow::createPopupMenu()
 {
     auto* menu = new QMenu(this);
-    menu->addActions(QList<QAction*>{toolBarAction_, sidebarAction_} + viewToggles_ + QList<QAction*>{statusBarAction_, tabBarAction_});
+    menu->addActions({toolBarAction_, tabBarAction_, statusBarAction_});
+    menu->addSeparator();
+    menu->addAction(sidebarAction_);
+    menu->addActions(viewToggles_);
     return menu;
 }
 
