@@ -6,7 +6,7 @@
 #include "app/Look.h"
 #include "app/Prompts.h"
 #include "app/ProxmoxClient.h"
-#include "app/ProxmoxEditor.h"
+#include "app/ProxmoxSettings.h"
 #include "app/ProxmoxGuestActions.h"
 #include "app/ProxmoxTerminal.h"
 #include "app/WebSocketTunnel.h"
@@ -210,7 +210,9 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.reset = make("rotate-ccw", tr("R&eset"), control("reset"));
     a.suspend = make("pause", tr("&Pause"), control("suspend"));
     a.resume = make("play", tr("Res&ume"), control("resume"));
-    a.settings = make("settings", tr("Se&ttings…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, this); });
+    a.settings = make("settings", tr("Se&ttings…"), [this](ProxmoxClient* client, const Guest& g) {
+        emit settingsRequested(QString::fromStdString(client->server().id + "/" + g.key()));
+    });
     a.settings->setToolTip(tr("Its summary, hardware, options, backups, snapshots and firewall, as the web interface's"));
     auto report = [this](const QString& text) { emit message(text); };
     a.clone = make("copy", tr("C&lone…"), [this, report](ProxmoxClient* client, const Guest& g) { proxmox::cloneGuest(client, g, this, report); });
@@ -233,6 +235,15 @@ std::pair<ProxmoxClient*, std::optional<Guest>> ProxmoxView::find(const QString&
     for (const Guest& g : (*client)->resources().guests)
         if (QString::fromStdString(g.key()) == guestKey) return {*client, g};
     return {*client, std::nullopt};
+}
+
+ProxmoxSettings* ProxmoxView::settings(const QString& key)
+{
+    const auto [client, g] = find(key);
+    if (!client || !g) return nullptr;
+    auto* page = new ProxmoxSettings(client, *g);
+    connect(client, &QObject::destroyed, page, &QObject::deleteLater);
+    return page;
 }
 
 VmConsole* ProxmoxView::console(const QString& key)

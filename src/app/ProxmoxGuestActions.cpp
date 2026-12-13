@@ -129,9 +129,9 @@ void cloneGuest(ProxmoxClient* client, const Guest& guest, QWidget* parent, Repo
               Items targets = {{QString(), tr("Same as source")}};
               for (const Storage& s : storages) targets << std::pair(s.name, s.name);
               QComboBox* storage = choice(targets, {});
-              QComboBox* format = choice(items({{"raw", QT_TRANSLATE_NOOP("ProxmoxConfigDialog", "Raw disk image (raw)")},
-                                                {"qcow2", QT_TRANSLATE_NOOP("ProxmoxConfigDialog", "QEMU image format (qcow2)")},
-                                                {"vmdk", QT_TRANSLATE_NOOP("ProxmoxConfigDialog", "VMware image format (vmdk)")}}),
+              QComboBox* format = choice(items({{"raw", QT_TRANSLATE_NOOP("ProxmoxSettings", "Raw disk image (raw)")},
+                                                {"qcow2", QT_TRANSLATE_NOOP("ProxmoxSettings", "QEMU image format (qcow2)")},
+                                                {"vmdk", QT_TRANSLATE_NOOP("ProxmoxSettings", "VMware image format (vmdk)")}}),
                                          QStringLiteral("qcow2"));
               w.add(Window::Left, tr("Target node:"), target);
               w.add(Window::Left, container ? tr("CT ID:") : tr("VM ID:"), id);
@@ -451,7 +451,7 @@ void createVm(ProxmoxClient* client, const QString& node, QWidget* parent, Repor
 
                   Wizard::Tab system = wz.add(tr("System"));
                   QComboBox* vga = choice(displayTypes(), {});
-                  QComboBox* machine = choice(items({{"", QT_TRANSLATE_NOOP("ProxmoxConfigDialog", "Default (i440fx)")}, {"q35", "q35"}}), {});
+                  QComboBox* machine = choice(items({{"", QT_TRANSLATE_NOOP("ProxmoxSettings", "Default (i440fx)")}, {"q35", "q35"}}), {});
                   QComboBox* bios = choice(choicesOf(QStringLiteral("bios"), false), {});
                   QComboBox* scsihw = choice(choicesOf(QStringLiteral("scsihw"), false), QStringLiteral("virtio-scsi-single"));
                   QCheckBox* agent = check({}, false);
@@ -689,10 +689,10 @@ void createCt(ProxmoxClient* client, const QString& node, QWidget* parent, Repor
                   QComboBox* bridge = choice(named(bridges), bridges.isEmpty() ? QString() : bridges.first());
                   QSpinBox* vlan = number(0, 4094, 0, tr("no VLAN"));
                   QCheckBox* firewall = check({}, true);
-                  QComboBox* v4 = choice(items({{"static", QT_TRANSLATE_NOOP("ProxmoxConfigDialog", "Static")}, {"dhcp", "DHCP"}}), QStringLiteral("static"));
+                  QComboBox* v4 = choice(items({{"static", QT_TRANSLATE_NOOP("ProxmoxSettings", "Static")}, {"dhcp", "DHCP"}}), QStringLiteral("static"));
                   QLineEdit* ip = line({}, QStringLiteral("192.168.1.20/24"));
                   QLineEdit* gw = line({});
-                  QComboBox* v6 = choice(items({{"static", QT_TRANSLATE_NOOP("ProxmoxConfigDialog", "Static")}, {"dhcp", "DHCP"}, {"auto", "SLAAC"}}), QStringLiteral("static"));
+                  QComboBox* v6 = choice(items({{"static", QT_TRANSLATE_NOOP("ProxmoxSettings", "Static")}, {"dhcp", "DHCP"}, {"auto", "SLAAC"}}), QStringLiteral("static"));
                   QLineEdit* ip6 = line({});
                   QLineEdit* gw6 = line({});
                   network.left->addRow(tr("Name:"), nic);

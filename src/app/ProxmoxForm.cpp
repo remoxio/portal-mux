@@ -53,7 +53,7 @@ void reset(QWidget* field)
 Items items(std::initializer_list<std::pair<const char*, const char*>> list)
 {
     Items out;
-    for (const auto& [value, text] : list) out.append({QString::fromLatin1(value), QCoreApplication::translate("ProxmoxConfigDialog", text)});
+    for (const auto& [value, text] : list) out.append({QString::fromLatin1(value), QCoreApplication::translate("ProxmoxSettings", text)});
     return out;
 }
 
@@ -355,9 +355,9 @@ QComboBox* storageGrid(const std::vector<proxmox::Storage>& storages, const QStr
     std::vector<GridRow> rows;
     for (const proxmox::Storage& s : storages)
         rows.push_back({s.name, {s.name, s.type, s.avail > 0 ? proxmox::humanSize(s.avail) : QString(), s.total > 0 ? proxmox::humanSize(s.total) : QString()}});
-    const QString tr0 = QCoreApplication::translate("ProxmoxConfigDialog", "Name");
-    return grid({tr0, QCoreApplication::translate("ProxmoxConfigDialog", "Type"), QCoreApplication::translate("ProxmoxConfigDialog", "Available"),
-                 QCoreApplication::translate("ProxmoxConfigDialog", "Size")},
+    const QString tr0 = QCoreApplication::translate("ProxmoxSettings", "Name");
+    return grid({tr0, QCoreApplication::translate("ProxmoxSettings", "Type"), QCoreApplication::translate("ProxmoxSettings", "Available"),
+                 QCoreApplication::translate("ProxmoxSettings", "Size")},
                 rows, current.isEmpty() && !storages.empty() ? storages.front().name : current);
 }
 

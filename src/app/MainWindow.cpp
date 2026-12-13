@@ -16,6 +16,7 @@
 #include "app/AzureView.h"
 #include "app/HyperVView.h"
 #include "app/PanelTree.h"
+#include "app/ProxmoxSettings.h"
 #include "app/ProxmoxView.h"
 #include "app/Keymap.h"
 #ifdef PORTAL_MUX_LIBVIRT
@@ -236,6 +237,7 @@ static QIcon protocolIcon(const QString& label)
         {"RDP", "grid-2x2"}, {"VNC", "monitor"}, {"SPICE", "monitor-cog"}, {"SSH", "square-terminal"},
         {"SFTP", "folders"}, {"Android", "smartphone"}, {"Moonlight", "gamepad-2"}, {"Terminal", "terminal"}, {"Test", "image"},
         {"Telnet", "network"}, {"Serial", "usb"}};
+    if (label == QLatin1String("Proxmox")) return icons::brand("proxmox-line");
     for (auto [name, glyph] : glyphs)
         if (label == QLatin1String(name)) return icons::lucide(glyph);
     return {};
@@ -591,9 +593,9 @@ MainWindow::MainWindow(QWidget* parent)
     connect(relaunchAction_, &QAction::triggered, this, [this] {
         if (RemoteView* view = currentView()) view->relaunchAtWindowSize();
     });
-    sessionsMenu_ = menuBar()->addMenu(tr("S&essions"));
+    sessionsMenu_ = menuBar()->addMenu(tr("Ta&bs"));
     connect(sessionsMenu_, &QMenu::aboutToShow, this, &MainWindow::fillSessionsMenu);
-    sessionsMenu_->addAction(tr("No sessions"))->setEnabled(false); // macOS leaves an empty menu out of the menu bar
+    sessionsMenu_->addAction(tr("No tabs"))->setEnabled(false); // macOS leaves an empty menu out of the menu bar
     toolsMenu_ = menuBar()->addMenu(tr("&Tools")); // the session's toolbar, and more: updateSessionActions()
     QMenu* settings = menuBar()->addMenu(tr("&Configuration"));
     settings->addAction(icons::lucide("settings"), tr("&Settings…"), QKeySequence::Preferences, this,
@@ -806,6 +808,7 @@ MainWindow::MainWindow(QWidget* parent)
 #endif
     proxmox_ = new ProxmoxView(settings_, configDir_);
     connect(proxmox_, &ProxmoxView::openRequested, this, &MainWindow::showProxmoxConsole);
+    connect(proxmox_, &ProxmoxView::settingsRequested, this, &MainWindow::showProxmoxSettings);
     connect(proxmox_, &ProxmoxView::consoleReady, this, &MainWindow::openProxmoxConsole);
     connect(proxmox_, &ProxmoxView::terminalReady, this, &MainWindow::openProxmoxTerminal);
     connect(proxmox_, &ProxmoxView::message, this, [this](const QString& text) { status_->showMessage(text, 8000); });
@@ -821,7 +824,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(azure_, &AzureView::connectRequested, this, [this](const Connection& c) { openSession(c); });
     connect(azure_, &AzureView::message, this, [this](const QString& text) { status_->showMessage(text, 8000); });
     addView("azure", icons::brand("azure-line"), tr("Azure"), azure_, azure_->titleActions(), tr("Show &Azure"));
-    addView("active", icons::lucide("panels-top-left"), tr("Sessions"), active_, {sessionUp_, sessionDown_, sessionSort_});
+    addView("active", icons::lucide("panels-top-left"), tr("Tabs"), active_, {sessionUp_, sessionDown_, sessionSort_});
     sidebarSeparator_ = new QAction(activityBar_);
     sidebarSeparator_->setSeparator(true);
     sidebarSettings_ = new QAction(icons::lucide("settings"), tr("&Settings…"), activityBar_);
@@ -2712,6 +2715,24 @@ void MainWindow::showProxmoxConsole(const QString& key)
     addVmTab(console);
 }
 
+void MainWindow::showProxmoxSettings(const QString& key)
+{
+    if (QWidget* page = findChild<QWidget*>(QStringLiteral("proxmoxSettings:") + key)) {
+        if (auto* window = dynamic_cast<DetachedWindow*>(page->window())) {
+            window->raise();
+            window->activateWindow();
+        } else {
+            tabs_->setCurrentIndex(tabs_->indexOf(page));
+        }
+        return;
+    }
+    ProxmoxSettings* page = proxmox_->settings(key);
+    if (!page) return;
+    page->setObjectName(QStringLiteral("proxmoxSettings:") + key);
+    page->setProperty("protocol", QStringLiteral("Proxmox"));
+    addSessionTab(page, tr("%1 – Settings").arg(page->name()), page->windowTitle());
+}
+
 void MainWindow::openProxmoxConsole(const Connection& c, const QString&, QWidget* replace, const QString& address, QObject* tunnel)
 {
     auto* console = qobject_cast<VmConsole*>(replace);
@@ -3171,8 +3192,8 @@ void MainWindow::reattach(QWidget* detached)
 
 QList<QAction*> MainWindow::sessionTools(QWidget* page) const
 {
-    if (!page) return {};
-    const QString protocol = page->property("protocol").toString();
+    const QString protocol = page ? page->property("protocol").toString() : QString();
+    if (!page || protocol == QLatin1String("Proxmox")) return {}; // a guest's settings: no session to act on
     auto is = [&](std::initializer_list<const char*> names) {
         return std::any_of(names.begin(), names.end(), [&](const char* name) { return protocol == QLatin1String(name); });
     };
@@ -3225,7 +3246,7 @@ void MainWindow::updateSessionActions()
     fillSessionBar(sessionBar_, sessionTools(page));
     fillSessionBar(fullScreenBar_, sessionTools(page));
     QList<QAction*> tools = sessionTools(page); // the toolbar's, then what has no button, Disconnect last
-    if (page) {
+    if (!tools.isEmpty()) {
         tools.resize(tools.size() - 2);
         if (page->findChild<RemoteView*>()) tools << nullptr << viewOnlyAction_ << localCursorAction_;
         if (page->property("protocol").toString() == QLatin1String("SSH") && terminalOf(page)) tools << nullptr << copyKeyAction_;
@@ -3237,7 +3258,7 @@ void MainWindow::updateSessionActions()
         else toolsMenu_->addSeparator();
     }
     if (toolsMenu_->isEmpty()) toolsMenu_->addAction(tr("No session"))->setEnabled(false);
-    sessionBar_->setVisible(tabs_->count() > 0 && !isFullScreen() && toolBarAction_->isChecked());
+    sessionBar_->setVisible(!sessionBar_->actions().isEmpty() && !isFullScreen() && toolBarAction_->isChecked());
     RemoteView* view = currentView();
     for (QAction* a : {screenshotAction_, viewOnlyAction_, clipboardAction_, localCursorAction_, grabKeysAction_, scaleAction_,
                        sendKeysMenu_->menuAction()})
@@ -3333,7 +3354,7 @@ void MainWindow::fillSessionsMenu()
         a->setChecked(current);
         connect(a, &QAction::triggered, this, show);
     };
-    for (int g = 0; g < active_->topLevelItemCount(); ++g) // in the Sessions panel's order
+    for (int g = 0; g < active_->topLevelItemCount(); ++g) // in the Tabs panel's order
         for (int j = 0; j < active_->topLevelItem(g)->childCount(); ++j) {
             const QTreeWidgetItem* item = active_->topLevelItem(g)->child(j);
             const int i = item->data(0, IdRole).isValid() ? item->data(0, IdRole).toInt() : -1;
@@ -3352,7 +3373,7 @@ void MainWindow::fillSessionsMenu()
                     else page->setFocus();
                 });
         }
-    if (sessionsMenu_->isEmpty()) sessionsMenu_->addAction(tr("No sessions"))->setEnabled(false);
+    if (sessionsMenu_->isEmpty()) sessionsMenu_->addAction(tr("No tabs"))->setEnabled(false);
 }
 
 void MainWindow::showView(QWidget* page, bool on)

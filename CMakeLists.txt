@@ -117,8 +117,7 @@ qt_add_executable(portal-mux WIN32 MACOSX_BUNDLE
     src/app/HyperVView.cpp
     src/app/Proxmox.cpp
     src/app/ProxmoxClient.cpp
-    src/app/ProxmoxEditor.cpp
-    src/app/ProxmoxConfigDialog.cpp
+    src/app/ProxmoxSettings.cpp
     src/app/ProxmoxForm.cpp
     src/app/ProxmoxSummary.cpp
     src/app/ProxmoxBackups.cpp

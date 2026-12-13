@@ -119,6 +119,7 @@ private:
     QLabel* typeAllCell_ = nullptr;
     void openVmSerial(LibvirtVms* host, const std::string& uuid, QWidget* replace = nullptr);
     void showProxmoxConsole(const QString& key);
+    void showProxmoxSettings(const QString& key);
     void showSessionState(QWidget* page, const QString& name, rdc::SessionState state);
     void updateNumLockCell();
     void showUsbDevices();

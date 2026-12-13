@@ -17,6 +17,7 @@ class Folding;
 class ProxmoxClient;
 class QAction;
 class QLabel;
+class ProxmoxSettings;
 class QSettings;
 class QTreeWidget;
 
@@ -29,11 +30,13 @@ public:
 
     QList<QAction*> titleActions() const;
     VmConsole* console(const QString& key); // its tab, with its power buttons; null if its server is gone
+    ProxmoxSettings* settings(const QString& key); // its Settings tab; null if it is gone
     // key: "<server id>/<node>/<type>/<vmid>"
     void requestConsole(const QString& key, QWidget* replace);
 
 signals:
     void openRequested(const QString& key);
+    void settingsRequested(const QString& key);
     void message(const QString& text);
     // tunnel: null for SPICE; the tab takes ownership.
     void consoleReady(const rdc::Connection& connection, const QString& key, QWidget* replace, const QString& address, QObject* tunnel);

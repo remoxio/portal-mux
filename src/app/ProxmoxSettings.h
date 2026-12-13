@@ -2,7 +2,7 @@
 
 #include "app/Proxmox.h"
 
-#include <QDialog>
+#include <QWidget>
 #include <QPointer>
 
 class ProxmoxClient;
@@ -20,12 +20,12 @@ class Window;
 }
 
 // A guest's settings as the web UI shows them: a VM's Hardware, Cloud-Init and Options; a container's Resources, Network, DNS and
-// Options. What waits for the next start in orange.
-class ProxmoxConfigDialog : public QDialog {
+// Options, and its Summary, Backup, Snapshots and Firewall; a tab. What waits for the next start in orange.
+class ProxmoxSettings : public QWidget {
     Q_OBJECT
 public:
-    // start: the page shown first, as "summary", "hardware" or "backup"; empty: its settings
-    ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, const QString& start, QWidget* parent);
+    ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent = nullptr);
+    QString name() const { return QString::fromStdString(guest_.name); }
 
 private:
     struct Page {
@@ -43,7 +43,7 @@ private:
         QString key() const;
     };
     void addPage(const QString& id, const QString& title, const char* icon);
-    void addWidgetPage(const QString& id, const QString& title, const char* icon, QWidget* widget);
+    void addWidgetPage(const QString& title, const char* icon, QWidget* widget);
     Page& page();
     const proxmox::Item* itemOf(const Page& p) const;
     void load();
@@ -112,7 +112,6 @@ private:
     std::vector<proxmox::GridRow> isos_, usb_, usbPorts_, pci_, cpus_, machines_;
     bool working_ = false;
     std::vector<Page> pages_;
-    QStringList railIds_;
     ProxmoxSummary* summary_ = nullptr;
     QListWidget* rail_;
     QStackedWidget* stack_;

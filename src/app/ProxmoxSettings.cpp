@@ -1,4 +1,4 @@
-#include "app/ProxmoxConfigDialog.h"
+#include "app/ProxmoxSettings.h"
 #include "app/Icons.h"
 #include "app/PageRail.h"
 #include "app/Prompts.h"
@@ -11,7 +11,6 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -23,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTreeWidget>
@@ -108,7 +108,7 @@ struct IpFields {
 
 IpFields ipFields(Window& w, const Props& p, Window::Column v4, Window::Column v6)
 {
-    auto tr = [](const char* text) { return QCoreApplication::translate("ProxmoxConfigDialog", text); };
+    auto tr = [](const char* text) { return QCoreApplication::translate("ProxmoxSettings", text); };
     auto mode = [](const QString& ip, bool slaac) {
         Items list = items({{"static", QT_TR_NOOP("Static")}, {"dhcp", "DHCP"}});
         if (slaac) list.append({QStringLiteral("auto"), QStringLiteral("SLAAC")});
@@ -138,10 +138,10 @@ IpFields ipFields(Window& w, const Props& p, Window::Column v4, Window::Column v
 }
 } // namespace
 
-QString ProxmoxConfigDialog::Slot::key() const { return bus->currentData().toString() + QString::number(number->value()); }
+QString ProxmoxSettings::Slot::key() const { return bus->currentData().toString() + QString::number(number->value()); }
 
-ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, const QString& start, QWidget* parent)
-    : QDialog(parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc")
+ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent)
+    : QWidget(parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc")
 {
     const QString name = QString::fromStdString(guest_.name), node = QString::fromStdString(guest_.node);
     setWindowTitle((container_ ? tr("Container %1 (%2) on %3") : tr("Virtual machine %1 (%2) on %3")).arg(guest_.vmid).arg(name, node));
@@ -149,7 +149,7 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
     stack_ = new QStackedWidget;
     summary_ = new ProxmoxSummary(client, guest_);
     connect(summary_, &ProxmoxSummary::editNotes, this, [this] { editText(QStringLiteral("description")); });
-    addWidgetPage(QStringLiteral("summary"), tr("Summary"), "info", summary_);
+    addWidgetPage(tr("Summary"), "info", summary_);
     if (container_) {
         addPage(QStringLiteral("resources"), tr("Resources"), "cpu");
         addPage(QStringLiteral("network"), tr("Network"), "network");
@@ -159,75 +159,75 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
         addPage(QStringLiteral("cloudinit"), tr("Cloud-Init"), "cloud");
     }
     addPage(QStringLiteral("options"), tr("Options"), "settings");
-    addWidgetPage(QStringLiteral("backup"), tr("Backup"), "archive", new ProxmoxBackups(client, guest_));
-    if (!guest_.isTemplate) addWidgetPage(QStringLiteral("snapshots"), tr("Snapshots"), "rotate-ccw-clock", new ProxmoxSnapshots(client, guest_));
-    addWidgetPage(QStringLiteral("firewall"), tr("Firewall"), "brick-wall-fire", new ProxmoxFirewall(client, guest_));
+    addWidgetPage(tr("Backup"), "archive", new ProxmoxBackups(client, guest_));
+    if (!guest_.isTemplate) addWidgetPage(tr("Snapshots"), "rotate-ccw-clock", new ProxmoxSnapshots(client, guest_));
+    addWidgetPage(tr("Firewall"), "brick-wall-fire", new ProxmoxFirewall(client, guest_));
     connect(rail_, &QListWidget::currentRowChanged, this, [this](int row) {
+        for (int i = 0; i < stack_->count(); ++i) // only the shown page's width counts: the scroll bar is for it alone
+            stack_->widget(i)->setSizePolicy(i == row ? QSizePolicy::Preferred : QSizePolicy::Ignored, QSizePolicy::Preferred);
         stack_->setCurrentIndex(row);
         note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
         updateButtons();
     });
-    const qsizetype first = railIds_.indexOf(start);
     note_ = new QLabel;
     note_->setWordWrap(true);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     auto* right = new QVBoxLayout;
-    right->addWidget(stack_, 1);
+    auto* scroll = new QScrollArea; // a narrow window scrolls the page rather than growing past the screen
+    scroll->setWidget(stack_);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    right->addWidget(scroll, 1);
     right->addWidget(note_);
     auto* body = new QHBoxLayout;
     body->setSpacing(12);
     body->addWidget(pageRail(rail_));
     body->addLayout(right, 1);
     auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(12, 12, 12, 12);
     layout->addLayout(body, 1);
-    layout->addWidget(buttons);
-    resize(1000, 640);
-    rail_->setCurrentRow(first >= 0 ? int(first) : 1);
+    rail_->setCurrentRow(1); // its settings
 
     // what the edit windows offer; a login without the right to see them gets none
-    const QPointer<ProxmoxConfigDialog> self = this;
+    const QPointer<ProxmoxSettings> self = this;
     const QPointer<ProxmoxClient> c = client_;
     const QString at = QStringLiteral("/nodes/") + node;
-    using Got = std::function<void(ProxmoxConfigDialog&, const QByteArray&)>;
+    using Got = std::function<void(ProxmoxSettings&, const QByteArray&)>;
     std::function<void(const QString&, Got)> get = [c, self, at](const QString& path, Got got) {
         if (c) c->call("GET", at + path, {}, [self, got](const QByteArray& body) {
             if (self) got(*self, body);
         }, [](const QString&) {});
     };
     get(QStringLiteral("/storage?content=%1&enabled=1").arg(container_ ? "rootdir" : "images"),
-        [](ProxmoxConfigDialog& d, const QByteArray& body) { d.storages_ = proxmox::parseStorages(body); });
-    get(QStringLiteral("/network?type=any_bridge"), [](ProxmoxConfigDialog& d, const QByteArray& body) { d.bridges_ = proxmox::bridgeNames(body); });
+        [](ProxmoxSettings& d, const QByteArray& body) { d.storages_ = proxmox::parseStorages(body); });
+    get(QStringLiteral("/network?type=any_bridge"), [](ProxmoxSettings& d, const QByteArray& body) { d.bridges_ = proxmox::bridgeNames(body); });
     if (!container_) {
-        get(QStringLiteral("/storage?content=iso&enabled=1"), [get](ProxmoxConfigDialog& d, const QByteArray& body) {
+        get(QStringLiteral("/storage?content=iso&enabled=1"), [get](ProxmoxSettings& d, const QByteArray& body) {
             d.isoStorages_ = proxmox::parseStorages(body);
             for (const proxmox::Storage& s : d.isoStorages_)
-                get(QStringLiteral("/storage/%1/content?content=iso").arg(s.name), [](ProxmoxConfigDialog& d, const QByteArray& body) {
+                get(QStringLiteral("/storage/%1/content?content=iso").arg(s.name), [](ProxmoxSettings& d, const QByteArray& body) {
                     for (GridRow& r : proxmox::isoImages(body)) d.isos_.push_back(std::move(r));
                 });
         });
-        get(QStringLiteral("/hardware/usb"), [](ProxmoxConfigDialog& d, const QByteArray& body) {
+        get(QStringLiteral("/hardware/usb"), [](ProxmoxSettings& d, const QByteArray& body) {
             d.usb_ = proxmox::usbDevices(body, false);
             d.usbPorts_ = proxmox::usbDevices(body, true);
         });
-        get(QStringLiteral("/hardware/pci"), [](ProxmoxConfigDialog& d, const QByteArray& body) { d.pci_ = proxmox::pciDevices(body); });
-        get(QStringLiteral("/capabilities/qemu/cpu"), [](ProxmoxConfigDialog& d, const QByteArray& body) { d.cpus_ = proxmox::cpuModels(body); });
-        get(QStringLiteral("/capabilities/qemu/machines"), [](ProxmoxConfigDialog& d, const QByteArray& body) { d.machines_ = proxmox::machineVersions(body); });
+        get(QStringLiteral("/hardware/pci"), [](ProxmoxSettings& d, const QByteArray& body) { d.pci_ = proxmox::pciDevices(body); });
+        get(QStringLiteral("/capabilities/qemu/cpu"), [](ProxmoxSettings& d, const QByteArray& body) { d.cpus_ = proxmox::cpuModels(body); });
+        get(QStringLiteral("/capabilities/qemu/machines"), [](ProxmoxSettings& d, const QByteArray& body) { d.machines_ = proxmox::machineVersions(body); });
     }
     load();
 }
 
-void ProxmoxConfigDialog::addWidgetPage(const QString& id, const QString& title, const char* icon, QWidget* widget)
+void ProxmoxSettings::addWidgetPage(const QString& title, const char* icon, QWidget* widget)
 {
     new QListWidgetItem(icons::lucide(icon), title, rail_);
-    railIds_ << id;
     stack_->addWidget(widget);
 }
 
-void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const char* icon)
+void ProxmoxSettings::addPage(const QString& id, const QString& title, const char* icon)
 {
     new QListWidgetItem(icons::lucide(icon), title, rail_);
-    railIds_ << id;
     Page p;
     p.id = id;
     auto* widget = new QWidget;
@@ -259,9 +259,9 @@ void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const
             menu->addAction(icons::lucide("usb"), tr("&USB Device…"), this, [this] { editUsb({}); });
             menu->addAction(icons::lucide("circuit-board"), tr("&PCI Device…"), this, [this] { editPci({}); });
             menu->addAction(icons::lucide("terminal"), tr("&Serial Port…"), this, [this] { editSerial({}); });
-            QAction* cloud = menu->addAction(icons::lucide("cloud"), tr("C&loudInit Drive…"), this, &ProxmoxConfigDialog::addCloudInit);
-            QAction* audio = menu->addAction(icons::lucide("volume-2"), tr("&Audio Device…"), this, &ProxmoxConfigDialog::editAudio);
-            QAction* rng = menu->addAction(icons::lucide("dices"), tr("&VirtIO RNG…"), this, &ProxmoxConfigDialog::editRng);
+            QAction* cloud = menu->addAction(icons::lucide("cloud"), tr("C&loudInit Drive…"), this, &ProxmoxSettings::addCloudInit);
+            QAction* audio = menu->addAction(icons::lucide("volume-2"), tr("&Audio Device…"), this, &ProxmoxSettings::editAudio);
+            QAction* rng = menu->addAction(icons::lucide("dices"), tr("&VirtIO RNG…"), this, &ProxmoxSettings::editRng);
             connect(menu, &QMenu::aboutToShow, this, [this, efi, tpm, cloud, audio, rng] { // one of each
                 efi->setEnabled(valueOf(QStringLiteral("efidisk0")).isEmpty());
                 tpm->setEnabled(valueOf(QStringLiteral("tpmstate0")).isEmpty());
@@ -277,8 +277,8 @@ void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const
     if (id == QLatin1String("hardware") || id == QLatin1String("resources")) {
         p.disk = button(container_ ? tr("V&olume Action") : tr("&Disk Action"), [] {});
         auto* menu = new QMenu(p.disk);
-        p.resize = menu->addAction(tr("Re&size…"), this, &ProxmoxConfigDialog::resizeDisk);
-        menu->addAction(tr("&Move Storage…"), this, &ProxmoxConfigDialog::moveDisk);
+        p.resize = menu->addAction(tr("Re&size…"), this, &ProxmoxSettings::resizeDisk);
+        menu->addAction(tr("&Move Storage…"), this, &ProxmoxSettings::moveDisk);
         p.disk->setMenu(menu);
     }
     p.revert = button(tr("Re&vert"), [this] { revert(); });
@@ -295,7 +295,7 @@ void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const
     p.table->setUniformRowHeights(true);
     p.table->setAllColumnsShowFocus(true);
     p.table->setIconSize(QSize(16, 16));
-    connect(p.table, &QTreeWidget::itemSelectionChanged, this, &ProxmoxConfigDialog::updateButtons);
+    connect(p.table, &QTreeWidget::itemSelectionChanged, this, &ProxmoxSettings::updateButtons);
     connect(p.table, &QTreeWidget::itemActivated, this, [this] {
         if (page().edit->isEnabled()) edit();
     });
@@ -305,24 +305,24 @@ void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const
     pages_.push_back(std::move(p));
 }
 
-ProxmoxConfigDialog::Page& ProxmoxConfigDialog::page()
+ProxmoxSettings::Page& ProxmoxSettings::page()
 {
     for (Page& p : pages_)
         if (p.widget == stack_->currentWidget()) return p;
     return pages_.front(); // shortcut: only the settings pages' buttons ask for it
 }
 
-const Item* ProxmoxConfigDialog::itemOf(const Page& p) const
+const Item* ProxmoxSettings::itemOf(const Page& p) const
 {
     const int i = p.table->indexOfTopLevelItem(p.table->currentItem());
     return i >= 0 && i < int(p.items.size()) ? &p.items[size_t(i)] : nullptr;
 }
 
-void ProxmoxConfigDialog::load()
+void ProxmoxSettings::load()
 {
     if (!client_) return;
     busy(tr("Loading…"));
-    const QPointer<ProxmoxConfigDialog> self = this;
+    const QPointer<ProxmoxSettings> self = this;
     client_->call("GET", ProxmoxClient::guestPath(guest_, QStringLiteral("pending")), {}, [self](const QByteArray& body) {
         if (!self) return;
         self->all_ = proxmox::configRows(body, &self->digest_);
@@ -336,7 +336,7 @@ void ProxmoxConfigDialog::load()
     });
 }
 
-void ProxmoxConfigDialog::fill()
+void ProxmoxSettings::fill()
 {
     bool waits = false;
     for (Page& p : pages_) {
@@ -380,7 +380,7 @@ void ProxmoxConfigDialog::fill()
     updateButtons();
 }
 
-void ProxmoxConfigDialog::updateButtons()
+void ProxmoxSettings::updateButtons()
 {
     for (Page& p : pages_) {
         const Item* i = working_ ? nullptr : itemOf(p);
@@ -407,7 +407,7 @@ void ProxmoxConfigDialog::updateButtons()
     }
 }
 
-void ProxmoxConfigDialog::edit()
+void ProxmoxSettings::edit()
 {
     const Item* i = itemOf(page());
     if (!i) return;
@@ -443,7 +443,7 @@ void ProxmoxConfigDialog::edit()
     editText(key);
 }
 
-void ProxmoxConfigDialog::editMemory()
+void ProxmoxSettings::editMemory()
 {
     const proxmox::Node node = host();
     const int top = node.maxmem > 0 ? int(node.maxmem >> 20) : 4 << 20;
@@ -484,7 +484,7 @@ void ProxmoxConfigDialog::editMemory()
           {QStringLiteral("shares"), balloon->isChecked() ? keep(shares, wasShares) : wasShares}});
 }
 
-void ProxmoxConfigDialog::editProcessors()
+void ProxmoxSettings::editProcessors()
 {
     const int top = host().maxcpu > 0 ? host().maxcpu : 512;
     const QString wasCores = valueOf(QStringLiteral("cores")), wasLimit = valueOf(QStringLiteral("cpulimit")), wasUnits = valueOf(QStringLiteral("cpuunits"));
@@ -545,7 +545,7 @@ void ProxmoxConfigDialog::editProcessors()
           {QStringLiteral("cpuunits"), keep(units, wasUnits)}});
 }
 
-ProxmoxConfigDialog::Slot ProxmoxConfigDialog::slot(Window& w, const QStringList& buses, const QString& bus)
+ProxmoxSettings::Slot ProxmoxSettings::slot(Window& w, const QStringList& buses, const QString& bus)
 {
     auto* widget = new QWidget;
     auto* row = new QHBoxLayout(widget);
@@ -568,7 +568,7 @@ ProxmoxConfigDialog::Slot ProxmoxConfigDialog::slot(Window& w, const QStringList
     return {widget, box, n};
 }
 
-void ProxmoxConfigDialog::editDisk(const QString& key)
+void ProxmoxSettings::editDisk(const QString& key)
 {
     const bool fresh = key.isEmpty(), unused = key.startsWith(QLatin1String("unused"));
     if (fresh && storages_.empty())
@@ -609,7 +609,7 @@ void ProxmoxConfigDialog::editDisk(const QString& key)
     w.add(Window::Right, QString(), backup, tr("Included in the guest's backups"), true);
     w.add(Window::Right, QString(), replicate, {}, true);
     w.add(Window::Right, tr("&Async IO:"), aio, {}, true);
-    auto limit = [&p](const char* name) { return number(0, 1000000, prop(p, QLatin1String(name)).toInt(), QCoreApplication::translate("ProxmoxConfigDialog", "unlimited")); };
+    auto limit = [&p](const char* name) { return number(0, 1000000, prop(p, QLatin1String(name)).toInt(), QCoreApplication::translate("ProxmoxSettings", "unlimited")); };
     const std::pair<const char*, QSpinBox*> limits[] = {{"mbps_rd", limit("mbps_rd")}, {"mbps_wr", limit("mbps_wr")}, {"iops_rd", limit("iops_rd")}, {"iops_wr", limit("iops_wr")}};
     w.add(Window::Left, tr("Read limit (MB/s):"), limits[0].second, {}, true);
     w.add(Window::Left, tr("Write limit (MB/s):"), limits[1].second, {}, true);
@@ -645,7 +645,7 @@ void ProxmoxConfigDialog::editDisk(const QString& key)
     save({{slotKey, joinProps(p)}});
 }
 
-std::vector<GridRow> ProxmoxConfigDialog::isosOn(const QString& storage) const
+std::vector<GridRow> ProxmoxSettings::isosOn(const QString& storage) const
 {
     std::vector<GridRow> out;
     for (const GridRow& r : isos_)
@@ -653,7 +653,7 @@ std::vector<GridRow> ProxmoxConfigDialog::isosOn(const QString& storage) const
     return out;
 }
 
-void ProxmoxConfigDialog::editCd(const QString& key)
+void ProxmoxSettings::editCd(const QString& key)
 {
     const bool fresh = key.isEmpty();
     Props p = splitProps(valueOf(key));
@@ -694,14 +694,14 @@ void ProxmoxConfigDialog::editCd(const QString& key)
     save({{key, joinProps(p)}});
 }
 
-QString ProxmoxConfigDialog::cloudInitDrive() const
+QString ProxmoxSettings::cloudInitDrive() const
 {
     for (const ConfigRow& r : all_)
         if (driveBuses.contains(busOf(r.key)) && isCloudInit(r.shown()) && !r.deleting) return r.key;
     return {};
 }
 
-void ProxmoxConfigDialog::addCloudInit()
+void ProxmoxSettings::addCloudInit()
 {
     if (storages_.empty()) return warn(tr("No storage of %1 takes disk images that this login may use.").arg(QString::fromStdString(guest_.node)));
     Window w(this, tr("Add: CloudInit Drive"));
@@ -713,7 +713,7 @@ void ProxmoxConfigDialog::addCloudInit()
     save({{at.key(), picked(storage) + QStringLiteral(":cloudinit")}});
 }
 
-void ProxmoxConfigDialog::editNet(const QString& was)
+void ProxmoxSettings::editNet(const QString& was)
 {
     const QString key = was.isEmpty() ? proxmox::freeKey(all_, QStringLiteral("net"), 32) : was;
     if (key.isEmpty()) return warn(tr("It has all the network devices it can have."));
@@ -784,7 +784,7 @@ void ProxmoxConfigDialog::editNet(const QString& was)
     save({{key, joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editIpConfig(const QString& key)
+void ProxmoxSettings::editIpConfig(const QString& key)
 {
     Props p = splitProps(valueOf(key));
     Window w(this, tr("Edit: %1").arg(title(key)));
@@ -794,7 +794,7 @@ void ProxmoxConfigDialog::editIpConfig(const QString& key)
     save({{key, joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editUsb(const QString& was)
+void ProxmoxSettings::editUsb(const QString& was)
 {
     const QString key = was.isEmpty() ? proxmox::freeKey(all_, QStringLiteral("usb"), 15) : was;
     if (key.isEmpty()) return warn(tr("It has all the USB devices it can have."));
@@ -843,7 +843,7 @@ void ProxmoxConfigDialog::editUsb(const QString& was)
     save({{key, joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editPci(const QString& was)
+void ProxmoxSettings::editPci(const QString& was)
 {
     const QString key = was.isEmpty() ? proxmox::freeKey(all_, QStringLiteral("hostpci"), 16) : was;
     if (key.isEmpty()) return warn(tr("It has all the PCI devices it can have."));
@@ -885,7 +885,7 @@ void ProxmoxConfigDialog::editPci(const QString& was)
     save({{key, joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editSerial(const QString& was)
+void ProxmoxSettings::editSerial(const QString& was)
 {
     const QString key = was.isEmpty() ? proxmox::freeKey(all_, QStringLiteral("serial"), 4) : was;
     if (key.isEmpty()) return warn(tr("It has all the serial ports it can have."));
@@ -901,7 +901,7 @@ void ProxmoxConfigDialog::editSerial(const QString& was)
     save({{key, now}});
 }
 
-void ProxmoxConfigDialog::editAudio()
+void ProxmoxSettings::editAudio()
 {
     Props p = splitProps(valueOf(QStringLiteral("audio0")));
     const QString device = prop(p, QStringLiteral("device")), driver = prop(p, QStringLiteral("driver"));
@@ -917,7 +917,7 @@ void ProxmoxConfigDialog::editAudio()
     save({{QStringLiteral("audio0"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editRng()
+void ProxmoxSettings::editRng()
 {
     const QString was = valueOf(QStringLiteral("rng0"));
     Props p = splitProps(was);
@@ -937,7 +937,7 @@ void ProxmoxConfigDialog::editRng()
     save({{QStringLiteral("rng0"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::addStateDisk(bool tpm)
+void ProxmoxSettings::addStateDisk(bool tpm)
 {
     if (storages_.empty()) return warn(tr("No storage of %1 takes disk images that this login may use.").arg(QString::fromStdString(guest_.node)));
     Window w(this, tpm ? tr("Add: TPM State") : tr("Add: EFI Disk"));
@@ -960,7 +960,7 @@ void ProxmoxConfigDialog::addStateDisk(bool tpm)
     save({{tpm ? QStringLiteral("tpmstate0") : QStringLiteral("efidisk0"), value}});
 }
 
-void ProxmoxConfigDialog::editMount(const QString& was)
+void ProxmoxSettings::editMount(const QString& was)
 {
     const bool fresh = was.isEmpty(), root = was == QLatin1String("rootfs");
     if (fresh && storages_.empty())
@@ -1015,7 +1015,7 @@ void ProxmoxConfigDialog::editMount(const QString& was)
     save({{key, proxmox::newDisk(*s, size->value(), path->text().trimmed()) + (rest.isEmpty() ? QString() : QLatin1Char(',') + rest)}});
 }
 
-void ProxmoxConfigDialog::editDisplay()
+void ProxmoxSettings::editDisplay()
 {
     Props p = splitProps(valueOf(QStringLiteral("vga")));
     Window w(this, tr("Edit: Display"));
@@ -1032,7 +1032,7 @@ void ProxmoxConfigDialog::editDisplay()
     save({{QStringLiteral("vga"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editMachine()
+void ProxmoxSettings::editMachine()
 {
     Props p = splitProps(valueOf(QStringLiteral("machine")));
     const QString was = head(p, QStringLiteral("type"));
@@ -1060,7 +1060,7 @@ void ProxmoxConfigDialog::editMachine()
     save({{QStringLiteral("machine"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editStartup()
+void ProxmoxSettings::editStartup()
 {
     const Props p = splitProps(valueOf(QStringLiteral("startup")));
     auto spin = [](const QString& value, const QString& special) { return number(-1, 1000000, value.isEmpty() ? -1 : value.toInt(), special); };
@@ -1080,7 +1080,7 @@ void ProxmoxConfigDialog::editStartup()
     save({{QStringLiteral("startup"), joinProps(now)}});
 }
 
-void ProxmoxConfigDialog::editBoot()
+void ProxmoxSettings::editBoot()
 {
     const Props p = splitProps(valueOf(QStringLiteral("boot")));
     const QString order = prop(p, QStringLiteral("order"));
@@ -1148,7 +1148,7 @@ void ProxmoxConfigDialog::editBoot()
     save({{QStringLiteral("boot"), QStringLiteral("order=") + now.join(QLatin1Char(';'))}});
 }
 
-void ProxmoxConfigDialog::editHotplug()
+void ProxmoxSettings::editHotplug()
 {
     const QString value = valueOf(QStringLiteral("hotplug"));
     const QStringList fallback = {"network", "disk", "usb"};
@@ -1179,7 +1179,7 @@ void ProxmoxConfigDialog::editHotplug()
     save({{QStringLiteral("hotplug"), sorted(now) == sorted(fallback) ? QString() : now.isEmpty() ? QStringLiteral("0") : now.join(QLatin1Char(','))}});
 }
 
-void ProxmoxConfigDialog::editAgent()
+void ProxmoxSettings::editAgent()
 {
     Props p = splitProps(valueOf(QStringLiteral("agent")));
     const QString type = prop(p, QStringLiteral("type"));
@@ -1206,7 +1206,7 @@ void ProxmoxConfigDialog::editAgent()
     save({{QStringLiteral("agent"), value == QLatin1String("0") ? QString() : value}});
 }
 
-void ProxmoxConfigDialog::editSpice()
+void ProxmoxSettings::editSpice()
 {
     Props p = splitProps(valueOf(QStringLiteral("spice_enhancements")));
     const QString streaming = prop(p, QStringLiteral("videostreaming"));
@@ -1222,7 +1222,7 @@ void ProxmoxConfigDialog::editSpice()
     save({{QStringLiteral("spice_enhancements"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editFeatures()
+void ProxmoxSettings::editFeatures()
 {
     Props p = splitProps(valueOf(QStringLiteral("features")));
     Window w(this, tr("Edit: %1").arg(title(QStringLiteral("features"))));
@@ -1245,7 +1245,7 @@ void ProxmoxConfigDialog::editFeatures()
     save({{QStringLiteral("features"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editSmbios()
+void ProxmoxSettings::editSmbios()
 {
     Props p = splitProps(valueOf(QStringLiteral("smbios1")));
     const bool encoded = prop(p, QStringLiteral("base64")) == QLatin1String("1");
@@ -1277,7 +1277,7 @@ void ProxmoxConfigDialog::editSmbios()
     save({{QStringLiteral("smbios1"), joinProps(p)}});
 }
 
-void ProxmoxConfigDialog::editDns()
+void ProxmoxSettings::editDns()
 {
     const QString wasDomain = valueOf(QStringLiteral("searchdomain")), wasServers = valueOf(QStringLiteral("nameserver"));
     Window w(this, tr("Edit: DNS"));
@@ -1288,7 +1288,7 @@ void ProxmoxConfigDialog::editDns()
     if (w.run()) save({{QStringLiteral("searchdomain"), keep(domain, wasDomain)}, {QStringLiteral("nameserver"), keep(servers, wasServers)}});
 }
 
-void ProxmoxConfigDialog::editSshKeys()
+void ProxmoxSettings::editSshKeys()
 {
     const QString was = QUrl::fromPercentEncoding(valueOf(QStringLiteral("sshkeys")).toUtf8()); // stored percent-encoded
     Window w(this, tr("Edit: %1").arg(title(QStringLiteral("sshkeys"))));
@@ -1303,7 +1303,7 @@ void ProxmoxConfigDialog::editSshKeys()
     save({{QStringLiteral("sshkeys"), QString::fromLatin1(QUrl::toPercentEncoding(now))}});
 }
 
-void ProxmoxConfigDialog::editPassword()
+void ProxmoxSettings::editPassword()
 {
     Window w(this, tr("Edit: Password"));
     auto* password = line({}, valueOf(QStringLiteral("cipassword")).isEmpty() ? tr("none") : tr("unchanged"));
@@ -1317,7 +1317,7 @@ void ProxmoxConfigDialog::editPassword()
     if (!password->text().isEmpty()) save({{QStringLiteral("cipassword"), password->text()}});
 }
 
-void ProxmoxConfigDialog::editBool(const QString& key)
+void ProxmoxSettings::editBool(const QString& key)
 {
     const QString was = valueOf(key);
     Window w(this, tr("Edit: %1").arg(title(key)));
@@ -1326,7 +1326,7 @@ void ProxmoxConfigDialog::editBool(const QString& key)
     if (w.run()) save({{key, keep(box, was, QStringLiteral("1"), QStringLiteral("0"))}});
 }
 
-void ProxmoxConfigDialog::editNumber(const QString& key, int min, int max, int fallback)
+void ProxmoxSettings::editNumber(const QString& key, int min, int max, int fallback)
 {
     const QString was = valueOf(key);
     Window w(this, tr("Edit: %1").arg(title(key)));
@@ -1335,7 +1335,7 @@ void ProxmoxConfigDialog::editNumber(const QString& key, int min, int max, int f
     if (w.run()) save({{key, keep(box, was)}});
 }
 
-void ProxmoxConfigDialog::editChoice(const QString& key)
+void ProxmoxSettings::editChoice(const QString& key)
 {
     const QString was = valueOf(key);
     const Items list = choices(key);
@@ -1347,7 +1347,7 @@ void ProxmoxConfigDialog::editChoice(const QString& key)
     if (w.run()) save({{key, keep(box, was)}});
 }
 
-QList<std::pair<QString, QString>> ProxmoxConfigDialog::choices(const QString& key) const
+QList<std::pair<QString, QString>> ProxmoxSettings::choices(const QString& key) const
 {
     if (key == QLatin1String("vmstatestorage")) {
         Items list = items({{"", QT_TR_NOOP("Automatic")}});
@@ -1357,7 +1357,7 @@ QList<std::pair<QString, QString>> ProxmoxConfigDialog::choices(const QString& k
     return choicesOf(key, container_);
 }
 
-void ProxmoxConfigDialog::editText(const QString& key)
+void ProxmoxSettings::editText(const QString& key)
 {
     const QString was = valueOf(key);
     Window w(this, tr("Edit: %1").arg(title(key)));
@@ -1376,7 +1376,7 @@ void ProxmoxConfigDialog::editText(const QString& key)
     if (w.run()) save({{key, keep(text, was)}});
 }
 
-void ProxmoxConfigDialog::resizeDisk()
+void ProxmoxSettings::resizeDisk()
 {
     const Item* i = itemOf(page());
     if (!i) return;
@@ -1391,7 +1391,7 @@ void ProxmoxConfigDialog::resizeDisk()
     call("PUT", QStringLiteral("resize"), q, true);
 }
 
-void ProxmoxConfigDialog::moveDisk()
+void ProxmoxSettings::moveDisk()
 {
     const Item* i = itemOf(page());
     if (!i) return;
@@ -1411,9 +1411,9 @@ void ProxmoxConfigDialog::moveDisk()
     call("POST", container_ ? QStringLiteral("move_volume") : QStringLiteral("move_disk"), q, true);
 }
 
-void ProxmoxConfigDialog::regenerate() { call("PUT", QStringLiteral("cloudinit"), {}, false, false); }
+void ProxmoxSettings::regenerate() { call("PUT", QStringLiteral("cloudinit"), {}, false, false); }
 
-void ProxmoxConfigDialog::remove()
+void ProxmoxSettings::remove()
 {
     const Item* i = itemOf(page());
     if (!i) return;
@@ -1431,7 +1431,7 @@ void ProxmoxConfigDialog::remove()
     change(q);
 }
 
-void ProxmoxConfigDialog::revert()
+void ProxmoxSettings::revert()
 {
     const Item* i = itemOf(page());
     if (!i) return;
@@ -1444,19 +1444,19 @@ void ProxmoxConfigDialog::revert()
     change(q);
 }
 
-const ConfigRow* ProxmoxConfigDialog::rowOf(const QString& key) const
+const ConfigRow* ProxmoxSettings::rowOf(const QString& key) const
 {
     const auto r = std::find_if(all_.begin(), all_.end(), [&](const ConfigRow& r) { return r.key == key; });
     return r == all_.end() ? nullptr : &*r;
 }
 
-QString ProxmoxConfigDialog::valueOf(const QString& key) const
+QString ProxmoxSettings::valueOf(const QString& key) const
 {
     const ConfigRow* r = rowOf(key);
     return !r || r->deleting ? QString() : r->shown();
 }
 
-void ProxmoxConfigDialog::save(const QList<std::pair<QString, QString>>& keys)
+void ProxmoxSettings::save(const QList<std::pair<QString, QString>>& keys)
 {
     QUrlQuery q;
     QStringList gone;
@@ -1469,7 +1469,7 @@ void ProxmoxConfigDialog::save(const QList<std::pair<QString, QString>>& keys)
     if (!q.isEmpty()) change(q);
 }
 
-proxmox::Node ProxmoxConfigDialog::host() const
+proxmox::Node ProxmoxSettings::host() const
 {
     if (client_)
         for (const proxmox::Node& n : client_->resources().nodes)
@@ -1477,14 +1477,14 @@ proxmox::Node ProxmoxConfigDialog::host() const
     return {};
 }
 
-void ProxmoxConfigDialog::change(QUrlQuery form) { call(container_ ? "PUT" : "POST", QStringLiteral("config"), std::move(form), !container_); }
+void ProxmoxSettings::change(QUrlQuery form) { call(container_ ? "PUT" : "POST", QStringLiteral("config"), std::move(form), !container_); }
 
-void ProxmoxConfigDialog::call(const QByteArray& method, const QString& rest, QUrlQuery form, bool task, bool guarded)
+void ProxmoxSettings::call(const QByteArray& method, const QString& rest, QUrlQuery form, bool task, bool guarded)
 {
     if (!client_) return;
     if (guarded && !digest_.isEmpty()) form.addQueryItem(QStringLiteral("digest"), digest_);
     busy(tr("Saving…"));
-    const QPointer<ProxmoxConfigDialog> self = this;
+    const QPointer<ProxmoxSettings> self = this;
     auto failed = [self](const QString& error) {
         if (!self) return;
         QMessageBox::warning(self, self->windowTitle(), error);
@@ -1501,7 +1501,7 @@ void ProxmoxConfigDialog::call(const QByteArray& method, const QString& rest, QU
     }, failed);
 }
 
-void ProxmoxConfigDialog::busy(const QString& text)
+void ProxmoxSettings::busy(const QString& text)
 {
     working_ = true;
     note_->setText(text);
@@ -1509,9 +1509,9 @@ void ProxmoxConfigDialog::busy(const QString& text)
     updateButtons();
 }
 
-void ProxmoxConfigDialog::warn(const QString& text) { QMessageBox::warning(this, windowTitle(), text); }
+void ProxmoxSettings::warn(const QString& text) { QMessageBox::warning(this, windowTitle(), text); }
 
-QString ProxmoxConfigDialog::title(const QString& key) const
+QString ProxmoxSettings::title(const QString& key) const
 {
     static const QHash<QString, const char*> fixed = {
         {"memory", QT_TR_NOOP("Memory")}, {"processors", QT_TR_NOOP("Processors")}, {"cores", QT_TR_NOOP("Cores")}, {"swap", QT_TR_NOOP("Swap")},
@@ -1548,7 +1548,7 @@ QString ProxmoxConfigDialog::title(const QString& key) const
     return key;
 }
 
-QString ProxmoxConfigDialog::shown(const Item& i) const
+QString ProxmoxSettings::shown(const Item& i) const
 {
     const QString& key = i.id;
     auto bracket = [this](QString text, const QStringList& keys) { // the others set, as the web UI shows them
