@@ -1,5 +1,6 @@
 #include "app/KvmGuest.h"
 #include "app/Icons.h"
+#include "app/KvmActions.h"
 #include "app/KvmOverview.h"
 #include "app/KvmSnapshots.h"
 #include "app/Prompts.h"
@@ -622,10 +623,11 @@ void KvmGuest::editOs()
     for (QDomElement m = root().firstChildElement(u"metadata"_s).firstChildElement(); !m.isNull(); m = m.nextSiblingElement())
         if (m.localName() == u"libosinfo" || m.tagName().endsWith(u":libosinfo"_s)) was = m.firstChildElement().attribute(u"id"_s);
     Window w(this, tr("Edit: Operating system"));
-    QLineEdit* id = line(was, u"http://microsoft.com/win/11"_s);
-    w.add(Window::Left, tr("libosinfo ID:"), id, tr("As virt-manager writes it: tools pick their defaults by it. osinfo-query os lists them."));
+    QComboBox* id = grid({tr("Operating system"), tr("Short ID")}, kvm::osRows(), was, true);
+    id->setMinimumWidth(420);
+    w.add(Window::Left, tr("Operating system:"), id, tr("As virt-manager writes it in its metadata: tools pick their defaults by it"));
     if (!w.run() || !changed(id)) return;
-    save([to = id->text().trimmed()](QDomElement domain) {
+    save([to = picked(id).trimmed()](QDomElement domain) {
         QDomElement metadata = domxml::child(domain, u"metadata"_s);
         for (QDomElement m = metadata.firstChildElement(); !m.isNull();) {
             const QDomElement next = m.nextSiblingElement();

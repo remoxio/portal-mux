@@ -7,6 +7,7 @@
 #include "app/Icons.h"
 #include "app/Look.h"
 #include "app/SshServers.h"
+#include "app/KvmActions.h"
 #include "app/KvmGuest.h"
 #include "ssh/SshTunnel.h"
 
@@ -17,6 +18,7 @@
 #include <QHBoxLayout>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QSettings>
@@ -136,6 +138,10 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     addHost_->setToolTip(tr("A libvirt host over SSH"));
     editHost_ = make("pencil", tr("&Edit Host…"), [this] { editHost(selectedHost()); });
     removeHost_ = make("trash", tr("Re&move Host"), [this] { removeHost(selectedHost()); });
+    newVm_ = make("monitor", tr("&New Virtual Machine…"), [this] {
+        if (LibvirtVms* host = selectedHost()) kvm::newVm(host, this, [this, host](const std::string& uuid) { openWhenListed(host, uuid); });
+    });
+    newVm_->setToolTip(tr("A new virtual machine on this host, as virt-manager's wizard"));
     hideStopped_ = new QAction(tr("Hide &Stopped"), this);
     hideStopped_->setCheckable(true);
     hideStopped_->setChecked(settings_->value(QStringLiteral("hideStopped/kvm")).toBool());
@@ -144,7 +150,7 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
         rebuild();
     });
     filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
-    more_ = menuAction("ellipsis", tr("More"), {editHost_, removeHost_}, this);
+    more_ = menuAction("ellipsis", tr("More"), {newVm_, nullptr, editHost_, removeHost_}, this);
     auto separator = [this] {
         auto* s = new QAction(this);
         s->setSeparator(true);
@@ -153,8 +159,8 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     const Actions& a = actions_;
     rowMenus(tree_, [this] { return selected() != nullptr; },
              {a.open, separator(), a.start, a.pause, separator(), a.shutdown, a.reboot, a.save, separator(),
-              a.forceOff, a.reset},
-             {editHost_, removeHost_, separator(), addHost_}, {addHost_});
+              a.forceOff, a.reset, separator(), a.clone, a.remove},
+             {newVm_, separator(), editHost_, removeHost_, separator(), addHost_}, {addHost_});
 
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (!item->data(0, Qt::UserRole).toString().isEmpty()) actions_.open->trigger();
@@ -214,6 +220,10 @@ VmView::Actions VmView::makeActions(QObject* owner, const Target& target)
     a.save->setToolTip(tr("Saves its memory to disk and stops it; Start continues where it was"));
     a.forceOff = make("power-off", tr("Force &Off"), control(Action::ForceOff));
     a.reset = make("rotate-ccw", tr("R&eset"), control(Action::Reset));
+    a.clone = make("copy", tr("&Clone…"), [this](LibvirtVms* host, const Vm& vm) { kvm::cloneVm(host, vm.uuid, this); });
+    a.clone->setToolTip(tr("A copy with its own disks, MAC addresses and UUID; while it is off or paused"));
+    a.remove = make("trash", tr("&Delete…"), [this](LibvirtVms* host, const Vm& vm) { kvm::deleteVm(host, vm.uuid, this); });
+    a.remove->setToolTip(tr("Its definition, and the disks you tick"));
     return a;
 }
 
@@ -579,6 +589,7 @@ void VmView::updateActions()
     const Vm* vm = selected();
     updateActions(actions_, host, vm);
     const bool remoteRow = host && host->remote() && !vm;
+    newVm_->setEnabled(host && host->connected() && !host->readOnly());
     editHost_->setEnabled(remoteRow);
     removeHost_->setEnabled(remoteRow);
 }
@@ -598,6 +609,21 @@ void VmView::updateActions(const Actions& a, LibvirtVms* host, const Vm* vm) con
     a.forceOff->setEnabled(allowed(Action::ForceOff));
     a.reset->setEnabled(allowed(Action::Reset));
     a.open->setEnabled(vm);
+    a.clone->setEnabled(control && (!powered(s) || s == State::Paused));
+    a.remove->setEnabled(control);
+}
+
+void VmView::openWhenListed(LibvirtVms* host, const std::string& uuid)
+{
+    auto listed = [host, uuid] { return std::any_of(host->vms().begin(), host->vms().end(), [&](const Vm& v) { return v.uuid == uuid; }); };
+    if (listed()) return emit openRequested(host, uuid);
+    auto* once = new QObject(this);
+    connect(host, &LibvirtVms::changed, once, [this, host, uuid, listed, once] {
+        if (!listed()) return;
+        once->deleteLater();
+        emit openRequested(host, uuid);
+    });
+    QTimer::singleShot(10000, once, &QObject::deleteLater); // never listed: given up
 }
 
 void VmView::act(LibvirtVms* host, const Vm& vm, Action action)

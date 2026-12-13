@@ -45,7 +45,7 @@ private:
     const LibvirtVms::Vm* selected() const;
     using Target = std::function<std::pair<LibvirtVms*, const LibvirtVms::Vm*>()>;
     struct Actions {
-        QAction *open, *start, *pause, *shutdown, *reboot, *save, *forceOff, *reset;
+        QAction *open, *start, *pause, *shutdown, *reboot, *save, *forceOff, *reset, *clone, *remove;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one VM's tab
     void updateActions(const Actions& a, LibvirtVms* host, const LibvirtVms::Vm* vm) const;
@@ -55,6 +55,7 @@ private:
     void editHost(LibvirtVms* host); // null: a new one
     void removeHost(LibvirtVms* host, bool ask = true);
     void save() const;
+    void openWhenListed(LibvirtVms* host, const std::string& uuid); // a new VM's tab, once its host lists it
 
     QSettings* settings_;
     std::vector<LibvirtVms*> hosts_; // this computer first, if local_
@@ -65,5 +66,5 @@ private:
     Folding* folding_;
     Actions actions_; // the selected row's
     QLineEdit* search_;
-    QAction *addHost_, *editHost_, *removeHost_, *hideStopped_, *filter_, *more_;
+    QAction *addHost_, *editHost_, *removeHost_, *newVm_, *hideStopped_, *filter_, *more_;
 };

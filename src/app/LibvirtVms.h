@@ -58,6 +58,10 @@ public:
     bool autostart(const std::string& uuid) const;
     QString setAutostart(const std::string& uuid, bool on);
     QString rename(const std::string& uuid, const QString& name);
+    QString undefine(const std::string& uuid); // forced off first; with its snapshots' metadata, managed save and NVRAM
+    // copies of pool volumes in their pools, each named as given; off the UI thread, `done` on it with the error and the new paths
+    void cloneVolumes(const std::vector<std::pair<QString, QString>>& sources, std::function<void(const QString&, const QStringList&)> done);
+    QString hostArch() const; // its CPU's, as libvirt's capabilities say
     QString capabilities() const;
     QString domainCapabilities(const QString& emulator, const QString& arch, const QString& machine, const QString& type) const;
     struct Host {

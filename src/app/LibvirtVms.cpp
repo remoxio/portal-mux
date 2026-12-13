@@ -484,6 +484,65 @@ QString LibvirtVms::createVolume(const QString& pool, const QString& name, long 
     return error;
 }
 
+QString LibvirtVms::undefine(const std::string& uuid)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    if (dom.active() && virDomainDestroy(dom.p) < 0) return libvirtError();
+    const unsigned all = VIR_DOMAIN_UNDEFINE_MANAGED_SAVE | VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA | VIR_DOMAIN_UNDEFINE_NVRAM |
+                         VIR_DOMAIN_UNDEFINE_CHECKPOINTS_METADATA;
+    if (virDomainUndefineFlags(dom.p, all) == 0) return {};
+    return virDomainUndefine(dom.p) < 0 ? libvirtError() : QString(); // an older libvirt, or a hypervisor without those
+}
+
+void LibvirtVms::cloneVolumes(const std::vector<std::pair<QString, QString>>& sources, std::function<void(const QString&, const QStringList&)> done)
+{
+    if (!connected()) return done(gone(), {});
+    virConnectPtr conn = worker_->conn;
+    virConnectRef(conn);
+    std::thread([conn, sources, done = std::move(done)] {
+        QString error;
+        QStringList paths;
+        for (const auto& [from, name] : sources) {
+            virStorageVolPtr src = virStorageVolLookupByPath(conn, from.toUtf8().constData());
+            virStoragePoolPtr pool = src ? virStoragePoolLookupByVolume(src) : nullptr;
+            virStorageVolInfo info{};
+            QDomDocument doc;
+            const QString format = src ? parsed(doc, taken(virStorageVolGetXMLDesc(src, 0))).firstChildElement(QStringLiteral("target"))
+                                             .firstChildElement(QStringLiteral("format")).attribute(QStringLiteral("type"), QStringLiteral("raw"))
+                                       : QString();
+            virStorageVolPtr copy = nullptr;
+            if (pool && virStorageVolGetInfo(src, &info) == 0) {
+                const QByteArray xml = QStringLiteral("<volume><name>%1</name><capacity unit='bytes'>%2</capacity><target><format type='%3'/></target></volume>")
+                                           .arg(name.toHtmlEscaped()).arg(info.capacity).arg(format.toHtmlEscaped()).toUtf8();
+                copy = virStorageVolCreateXMLFrom(pool, xml.constData(), src, 0);
+            }
+            if (!copy) error = libvirtError();
+            else paths << taken(virStorageVolGetPath(copy));
+            if (copy) virStorageVolFree(copy);
+            if (pool) virStoragePoolFree(pool);
+            if (src) virStorageVolFree(src);
+            if (!error.isEmpty()) break;
+        }
+        if (!error.isEmpty()) // none left half-made
+            for (const QString& path : std::as_const(paths))
+                if (virStorageVolPtr v = virStorageVolLookupByPath(conn, path.toUtf8().constData())) {
+                    virStorageVolDelete(v, 0);
+                    virStorageVolFree(v);
+                }
+        virConnectClose(conn);
+        QMetaObject::invokeMethod(qApp, [done, error, paths] { done(error, error.isEmpty() ? paths : QStringList()); });
+    }).detach();
+}
+
+QString LibvirtVms::hostArch() const
+{
+    QDomDocument doc;
+    const QString arch = parsed(doc, capabilities()).firstChildElement(QStringLiteral("host")).firstChildElement(QStringLiteral("cpu"))
+                             .firstChildElement(QStringLiteral("arch")).text();
+    return arch.isEmpty() ? QStringLiteral("x86_64") : arch;
+}
+
 QString LibvirtVms::resizeVolume(const QString& path, long long bytes)
 {
     virStorageVolPtr v = connected() ? virStorageVolLookupByPath(worker_->conn, path.toUtf8().constData()) : nullptr;
