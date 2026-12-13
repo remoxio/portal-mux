@@ -312,7 +312,11 @@ class Api(http.server.BaseHTTPRequestHandler):
                     rules[:] = moved
                     print("firewall:", vmid, "move", pos, "->", form["moveto"], flush=True)
                     return self.reply(200)
+                if form.get("iface") == "":
+                    return self.reply(400, message="Parameter verification failed.\n", errors={"iface": "invalid format - invalid network interface name ''"})
                 rule = dict(rules[pos])
+                for k in filter(None, form.get("delete", "").split(",")):
+                    rule.pop(k, None)
                 for k, v in form.items():
                     if k in RULE_KEYS:
                         if v == "":

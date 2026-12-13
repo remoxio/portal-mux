@@ -351,6 +351,14 @@ void ProxmoxFirewall::removeRule()
     send("DELETE", QStringLiteral("rules/%1?digest=%2").arg(text(*r, "pos"), text(*r, "digest")), {}, [this] { loadRules(); });
 }
 
+// Proxmox refuses "iface=", so an emptied interface is deleted, as the web UI does
+static void clearIface(QUrlQuery& form)
+{
+    if (!form.hasQueryItem(QStringLiteral("iface")) || !form.queryItemValue(QStringLiteral("iface")).isEmpty()) return;
+    form.removeQueryItem(QStringLiteral("iface"));
+    form.addQueryItem(QStringLiteral("delete"), QStringLiteral("iface"));
+}
+
 void ProxmoxFirewall::editRule(bool create, bool copy, const QJsonObject& draft)
 {
     const std::optional<QJsonObject> current = create && !copy ? std::nullopt : rule();
@@ -438,6 +446,7 @@ void ProxmoxFirewall::editRule(bool create, bool copy, const QJsonObject& draft)
             if (form.queryItemValue(QString::fromLatin1(key)).isEmpty()) form.removeQueryItem(QString::fromLatin1(key));
         return send("POST", QStringLiteral("rules"), form, [this] { loadRules(); }, again);
     }
+    clearIface(form);
     add("digest", text(r, "digest"));
     send("PUT", QStringLiteral("rules/") + text(r, "pos"), form, [this] { loadRules(); }, again);
 }
@@ -464,6 +473,7 @@ void ProxmoxFirewall::editGroupRule(bool create)
     if (!create || !iface->text().trimmed().isEmpty()) form.addQueryItem(QStringLiteral("iface"), iface->text().trimmed());
     if (!create || !comment->text().isEmpty()) form.addQueryItem(QStringLiteral("comment"), QString(comment->text()).replace(QLatin1Char('%'), QStringLiteral("%25")));
     if (create) return send("POST", QStringLiteral("rules"), form, [this] { loadRules(); });
+    clearIface(form);
     form.addQueryItem(QStringLiteral("digest"), text(r, "digest"));
     send("PUT", QStringLiteral("rules/") + text(r, "pos"), form, [this] { loadRules(); });
 }

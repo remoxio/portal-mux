@@ -100,7 +100,7 @@ bool fileStorage(const std::vector<Storage>& storages, const QString& name) // t
 {
     for (const Storage& s : storages)
         if (s.name == name)
-            return QStringList({"dir", "nfs", "cifs", "glusterfs", "cephfs", "btrfs"}).contains(s.type);
+            return QStringList({"dir", "nfs", "cifs", "glusterfs", "cephfs"}).contains(s.type); // as newDisk
     return false;
 }
 } // namespace
@@ -549,7 +549,11 @@ void createVm(ProxmoxClient* client, const QString& node, QWidget* parent, Repor
                       for (QWidget* f : std::initializer_list<QWidget*>{bridge, vlan, firewall, model, mac}) f->setEnabled(!none);
                   });
 
-                  const QString disk = QStringLiteral("%1%2");
+                  auto storageNamed = [storages](const QString& name) {
+                      for (const Storage& s : storages)
+                          if (s.name == name) return s;
+                      return Storage{name, {}};
+                  };
                   auto params = [=] {
                       QUrlQuery q;
                       q.addQueryItem(QStringLiteral("vmid"), QString::number(id->value()));
@@ -560,7 +564,7 @@ void createVm(ProxmoxClient* client, const QString& node, QWidget* parent, Repor
                       QStringList boot;
                       const QString diskKey = picked(bus) + QString::number(busNumber->value());
                       if (!noDisk->isChecked()) {
-                          QStringList d = {QStringLiteral("%1:%2").arg(picked(diskStorage)).arg(size->value())};
+                          QStringList d = {newDisk(storageNamed(picked(diskStorage)), size->value(), {})};
                           if (!picked(cache).isEmpty()) d << QStringLiteral("cache=") + picked(cache);
                           if (discard->isChecked()) d << QStringLiteral("discard=on");
                           if (iothread->isChecked() && (picked(bus) == QLatin1String("scsi") || picked(bus) == QLatin1String("virtio"))) d << QStringLiteral("iothread=1");
@@ -577,7 +581,8 @@ void createVm(ProxmoxClient* client, const QString& node, QWidget* parent, Repor
                       add(q, QStringLiteral("machine"), picked(machine));
                       add(q, QStringLiteral("bios"), picked(bios));
                       if (efi->isEnabled() && efi->isChecked())
-                          q.addQueryItem(QStringLiteral("efidisk0"), QStringLiteral("%1:1,efitype=4m%2").arg(picked(efiStorage), keys->isChecked() ? QStringLiteral(",pre-enrolled-keys=1") : QString()));
+                          q.addQueryItem(QStringLiteral("efidisk0"), newDisk(storageNamed(picked(efiStorage)), 1, {}) + QStringLiteral(",efitype=4m") +
+                                                                         (keys->isChecked() ? QStringLiteral(",pre-enrolled-keys=1") : QString()));
                       if (tpm->isChecked()) q.addQueryItem(QStringLiteral("tpmstate0"), QStringLiteral("%1:1,version=%2").arg(picked(tpmStorage), picked(tpmVersion)));
                       add(q, QStringLiteral("scsihw"), picked(scsihw));
                       if (agent->isChecked()) q.addQueryItem(QStringLiteral("agent"), QStringLiteral("1"));

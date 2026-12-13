@@ -589,7 +589,10 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.snapshots->setEnabled(g && !g->isTemplate);
     a.clone->setEnabled(g.has_value());
     a.toTemplate->setEnabled(stopped);
-    a.migrate->setEnabled(g.has_value());
+    const ProxmoxClient* c = selectedClient();
+    const bool otherNode = c && std::count_if(c->resources().nodes.begin(), c->resources().nodes.end(), [](const proxmox::Node& n) { return n.online; }) > 1;
+    a.migrate->setEnabled(g && otherNode);
+    a.migrate->setToolTip(g && !otherNode ? tr("There is no other online node to move it to") : tr("Move it to another node of the cluster"));
     a.destroy->setEnabled(g && (stopped || g->isTemplate));
     a.destroy->setToolTip(g && !stopped && !g->isTemplate ? tr("Stop it first") : tr("Delete it and its disks, after typing its ID"));
 }
