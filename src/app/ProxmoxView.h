@@ -54,7 +54,7 @@ private:
     void rebuild();
     using Target = std::function<std::pair<ProxmoxClient*, std::optional<proxmox::Guest>>()>;
     struct Actions {
-        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *summary, *settings, *backup, *snapshots, *clone, *toTemplate, *migrate, *destroy;
+        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *summary, *settings, *backup, *snapshots, *firewall, *clone, *toTemplate, *migrate, *destroy;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one guest's tab
     void updateActions();

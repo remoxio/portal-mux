@@ -85,6 +85,21 @@ BACKUPS = {  # storage: its backups
 }
 SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
 CURRENT = {100: "before-update"}
+MACROS = [{"macro": "SSH", "descr": "Secure shell traffic"}, {"macro": "HTTP", "descr": "Hypertext Transfer Protocol (WWW)"},
+          {"macro": "HTTPS", "descr": "Hypertext Transfer Protocol (WWW) over SSL"}, {"macro": "Ping", "descr": "ICMP echo request"},
+          {"macro": "DNS", "descr": "Domain Name System traffic (upd and tcp)"}]
+GROUPS = [{"group": "webservers", "comment": "80 and 443 from anywhere", "digest": "g1"}]
+DC_ALIASES = [{"name": "office", "cidr": "192.168.1.0/24", "comment": "", "digest": "d1"}]
+FIREWALL = {  # vmid: rules, options, aliases, ipsets
+    100: {"rules": [{"type": "in", "action": "ACCEPT", "macro": "SSH", "enable": 1, "source": "dc/office", "comment": "admins"},
+                    {"type": "in", "action": "DROP", "proto": "tcp", "dport": "3389", "enable": 1, "log": "info"},
+                    {"type": "group", "action": "webservers", "enable": 0}],
+          "options": {"enable": 1, "policy_in": "DROP"},
+          "aliases": [{"name": "jumphost", "cidr": "192.168.1.50", "comment": "the bastion"}],
+          "ipsets": {"blocked": {"comment": "bad actors", "entries": [{"cidr": "192.168.1.0/24", "nomatch": 0, "comment": ""},
+                                                                     {"cidr": "192.168.1.1", "nomatch": 1, "comment": "gateway"}]}}},
+}
+RULE_KEYS = ("type", "action", "macro", "iface", "proto", "source", "dest", "sport", "dport", "icmp-type", "log", "comment", "enable")
 TEMPLATES = {"local": ["local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst", "local:vztmpl/alpine-3.20-default_20240908_amd64.tar.xz"]}
 ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
 TASKS = {}  # upid: (ends at, exit status)
@@ -235,8 +250,8 @@ class Api(http.server.BaseHTTPRequestHandler):
     tls_port = 61000
     vnc_port = 5920
 
-    def reply(self, status, data=None, message=None, reason=None, errors=None):
-        body = json.dumps({"data": data, **({"message": message} if message else {}), **({"errors": errors} if errors else {})}).encode()
+    def reply(self, status, data=None, message=None, reason=None, errors=None, **extra):
+        body = json.dumps({"data": data, **({"message": message} if message else {}), **({"errors": errors} if errors else {}), **extra}).encode()
         self.send_response(status, reason)
         self.send_header("Content-Type", "application/json;charset=UTF-8")
         self.send_header("Content-Length", str(len(body)))
@@ -260,13 +275,160 @@ class Api(http.server.BaseHTTPRequestHandler):
 
     def form(self):
         n = int(self.headers.get("Content-Length") or 0)
-        return dict(urllib.parse.parse_qsl(self.rfile.read(n).decode().replace(";", "&")))  # as Proxmox's Perl URI: ";" splits too
+        body = self.rfile.read(n).decode().replace(";", "&")  # as Proxmox's Perl URI: ";" splits too
+        return dict(urllib.parse.parse_qsl(body, keep_blank_values="/firewall/" in self.path))  # firewall: empty clears
+
+    def firewall(self, method, vmid, rest, form):
+        """A guest's firewall: rules, options, aliases, ipset, refs, log."""
+        if int(vmid) == 110:  # as a token without VM.Config.Network on it
+            return self.reply(403, message="Permission check failed (/vms/110, VM.Audit)\n")
+        with lock:
+            fw = FIREWALL.setdefault(int(vmid), {"rules": [], "options": {}, "aliases": [], "ipsets": {}})
+            what = rest[0].split("?")[0]
+            digest = lambda o: hashlib.sha1(json.dumps(o, sort_keys=True).encode()).hexdigest()[:16]
+            if what == "rules":
+                rules = fw["rules"]
+                if len(rest) == 1 and method == "GET":
+                    return self.reply(200, [{**r, "pos": i, "digest": digest(rules)} for i, r in enumerate(rules)])
+                if len(rest) == 1 and method == "POST":
+                    rule = {k: (int(v) if k == "enable" else v) for k, v in form.items() if k in RULE_KEYS and v != ""}
+                    if error := self.bad_rule(rule):
+                        return self.reply(400, message="Parameter verification failed.\n", errors=error)
+                    rules.insert(int(form.get("pos", 0)), rule)
+                    print("firewall:", vmid, "add", rule, flush=True)
+                    return self.reply(200)
+                pos = int(rest[1].split("?")[0])
+                if pos >= len(rules):
+                    return self.reply(400, message="no rule at position %d\n" % pos)
+                if form.get("digest") and form["digest"] != digest(rules):
+                    return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")
+                if method == "DELETE":
+                    print("firewall:", vmid, "delete", pos, rules.pop(pos), flush=True)
+                    return self.reply(200)
+                if "moveto" in form:
+                    to, rule = int(form["moveto"]), rules[pos]
+                    moved = [r for i, r in enumerate(rules) if i != pos]
+                    moved.insert(to if to < pos else to - 1, rule)
+                    rules[:] = moved
+                    print("firewall:", vmid, "move", pos, "->", form["moveto"], flush=True)
+                    return self.reply(200)
+                rule = dict(rules[pos])
+                for k, v in form.items():
+                    if k in RULE_KEYS:
+                        if v == "":
+                            rule.pop(k, None)
+                        else:
+                            rule[k] = int(v) if k == "enable" else v
+                if error := self.bad_rule(rule):
+                    return self.reply(400, message="Parameter verification failed.\n", errors=error)
+                rules[pos] = rule
+                print("firewall:", vmid, "update", pos, {k: v for k, v in form.items() if k != "digest"}, flush=True)
+                return self.reply(200)
+            if what == "options":
+                if method == "GET":
+                    return self.reply(200, {**fw["options"], "digest": digest(fw["options"])})
+                for k, v in form.items():
+                    if k not in ("digest", "delete"):
+                        fw["options"][k] = int(v) if v.isdigit() else v
+                for k in form.get("delete", "").split(","):
+                    fw["options"].pop(k, None)
+                print("firewall:", vmid, "options", {k: v for k, v in form.items() if k != "digest"}, flush=True)
+                return self.reply(200)
+            if what == "aliases":
+                aliases = fw["aliases"]
+                if method == "GET":
+                    return self.reply(200, [{**a, "digest": digest(aliases)} for a in aliases])
+                if method == "POST":
+                    if any(a["name"] == form.get("name") for a in aliases):
+                        return self.reply(500, message=f"alias '{form.get('name')}' already exists\n")
+                    aliases.append({"name": form["name"], "cidr": form["cidr"], "comment": form.get("comment", "")})
+                    print("firewall:", vmid, "alias add", form, flush=True)
+                    return self.reply(200)
+                name = rest[1].split("?")[0]
+                alias = next((a for a in aliases if a["name"] == name), None)
+                if not alias:
+                    return self.reply(500, message=f"no such alias '{name}'\n")
+                if method == "DELETE":
+                    aliases.remove(alias)
+                    print("firewall:", vmid, "alias delete", name, flush=True)
+                    return self.reply(200)
+                alias.update(name=form.get("rename", name), cidr=form.get("cidr", alias["cidr"]), comment=form.get("comment", ""))
+                print("firewall:", vmid, "alias update", name, {k: v for k, v in form.items() if k != "digest"}, flush=True)
+                return self.reply(200)
+            if what == "ipset":
+                sets = fw["ipsets"]
+                if len(rest) == 1 and method == "GET":
+                    return self.reply(200, [{"name": n, "comment": s["comment"], "digest": digest(sets)} for n, s in sets.items()])
+                if len(rest) == 1 and method == "POST":
+                    if form.get("rename"):
+                        sets[form["name"]] = sets.pop(form["rename"])
+                        sets[form["name"]]["comment"] = form.get("comment", "")
+                    elif form["name"] in sets:
+                        return self.reply(500, message=f"IPSet '{form['name']}' already exists\n")
+                    else:
+                        sets[form["name"]] = {"comment": form.get("comment", ""), "entries": []}
+                    print("firewall:", vmid, "ipset", form, flush=True)
+                    return self.reply(200)
+                name = rest[1]
+                if name not in sets:
+                    return self.reply(500, message=f"no such IPSet '{name}'\n")
+                entries = sets[name]["entries"]
+                if len(rest) == 2:
+                    if method == "GET":
+                        return self.reply(200, [{**e, "digest": digest(entries)} for e in entries])
+                    if method == "DELETE":
+                        if entries:
+                            return self.reply(500, message=f"IPSet '{name}' is not empty\n")
+                        del sets[name]
+                        print("firewall:", vmid, "ipset delete", name, flush=True)
+                        return self.reply(200)
+                    entries.append({"cidr": form["cidr"], "nomatch": int(form.get("nomatch", 0)), "comment": form.get("comment", "")})
+                    print("firewall:", vmid, "ipset", name, "add", form, flush=True)
+                    return self.reply(200)
+                cidr = "/".join(rest[2:]).split("?")[0]
+                entry = next((e for e in entries if e["cidr"] == cidr), None)
+                if not entry:
+                    return self.reply(500, message=f"no such IP/Network '{cidr}'\n")
+                if method == "DELETE":
+                    entries.remove(entry)
+                    print("firewall:", vmid, "ipset", name, "delete", cidr, flush=True)
+                    return self.reply(200)
+                entry.update(nomatch=int(form.get("nomatch", 0)), comment=form.get("comment", ""))
+                print("firewall:", vmid, "ipset", name, "update", cidr, {k: v for k, v in form.items() if k != "digest"}, flush=True)
+                return self.reply(200)
+            if what == "refs":
+                refs = [{"type": "alias", "name": a["name"], "ref": "dc/" + a["name"], "scope": "dc", "comment": a["comment"]} for a in DC_ALIASES]
+                refs += [{"type": "alias", "name": a["name"], "ref": "guest/" + a["name"], "scope": "guest", "comment": a["comment"]} for a in fw["aliases"]]
+                refs += [{"type": "ipset", "name": n, "ref": "+guest/" + n, "scope": "guest", "comment": s["comment"]} for n, s in fw["ipsets"].items()]
+                return self.reply(200, refs)
+            if what == "log":
+                lines = [f"{vmid} 6 tap{vmid}i0-IN 13/Dec/2026:10:{m:02d}:00 +0100 policy DROP: IN=fwbr{vmid}i0 SRC=192.168.1.{m} DST=192.168.1.100 PROTO=TCP DPT=3389"
+                         for m in range(60)] * 12
+                start, limit = int(form.get("start", 0)), int(form.get("limit", 50))
+                return self.reply(200, [{"n": i + 1, "t": t} for i, t in enumerate(lines[start:start + limit], start)], total=len(lines))
+            return self.reply(501)
+
+    @staticmethod
+    def bad_rule(rule):
+        if rule.get("type") == "group":
+            return None if any(g["group"] == rule.get("action") for g in GROUPS) else {"action": "no such security group"}
+        if rule.get("action") not in ("ACCEPT", "REJECT", "DROP"):
+            return {"action": "value does not match the regex pattern"}
+        if (rule.get("dport") or rule.get("sport")) and not rule.get("proto") and not rule.get("macro"):
+            return {"proto": "missing property - 'proto' is required with 'dport' or 'sport'"}
+        return None
 
     def do_GET(self):
         if not self.auth(False):
             return
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.split("/")
+        if url.path == "/api2/json/cluster/firewall/macros":
+            return self.reply(200, MACROS)
+        if url.path == "/api2/json/cluster/firewall/groups":
+            return self.reply(200, GROUPS)
+        if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
+            return self.firewall("GET", parts[6], parts[8:], dict(urllib.parse.parse_qsl(url.query)))
         if url.path == "/api2/json/cluster/nextid":
             with lock:
                 return self.reply(200, str(next(i for i in range(100, 1000000) if i not in GUESTS)))
@@ -513,6 +675,8 @@ class Api(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"username": "root@pam", "ticket": TICKET, "CSRFPreventionToken": CSRF})
         if not self.auth(True):
             return
+        if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
+            return self.firewall("POST", parts[6], parts[8:], form)
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "vzdump":
             with lock:
                 vmid, storage = int(form.get("vmid", 0)), form.get("storage", "")
@@ -685,6 +849,8 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
+        if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
+            return self.firewall("PUT", parts[6], parts[8:], form)
         if len(parts) >= 9 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
             volid = urllib.parse.unquote("/".join(parts[8:]))
             with lock:
@@ -732,6 +898,9 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
+        if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
+            url = urllib.parse.urlsplit(self.path)
+            return self.firewall("DELETE", parts[6], url.path.split("/")[8:], dict(urllib.parse.parse_qsl(url.query)))
         if len(parts) >= 9 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
             volid = urllib.parse.unquote("/".join(parts[8:]))
             with lock:

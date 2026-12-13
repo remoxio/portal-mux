@@ -160,7 +160,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     });
     createCt_->setToolTip(tr("A new container on this node, from a template"));
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
-             {a.console, a.summary, a.settings, a.backup, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot,
+             {a.console, a.summary, a.settings, a.backup, a.snapshots, a.firewall, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
              {createVm_, createCt_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
@@ -216,6 +216,8 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.settings->setToolTip(tr("Its hardware, options and the rest, as the web interface's"));
     a.backup = make("archive", tr("&Backup…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, this, QStringLiteral("backup")); });
     a.backup->setToolTip(tr("Its backups: back it up now, restore one"));
+    a.firewall = make("brick-wall-fire", tr("&Firewall…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, this, QStringLiteral("firewall")); });
+    a.firewall->setToolTip(tr("Its firewall rules, options, aliases, IP sets and log"));
     a.snapshots = make("rotate-ccw-clock", tr("S&napshots…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editSnapshots(client, g, this); });
     a.snapshots->setToolTip(tr("Take one, go back to one, delete them"));
     auto report = [this](const QString& text) { emit message(text); };
@@ -583,7 +585,7 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.reset->setEnabled(vm && running);
     a.suspend->setEnabled(running);
     a.resume->setEnabled(g && !stopped && !g->isTemplate); // paused shows as running
-    for (QAction* x : {a.summary, a.settings, a.backup}) x->setEnabled(g.has_value());
+    for (QAction* x : {a.summary, a.settings, a.backup, a.firewall}) x->setEnabled(g.has_value());
     a.snapshots->setEnabled(g && !g->isTemplate);
     a.clone->setEnabled(g.has_value());
     a.toTemplate->setEnabled(stopped);

@@ -3,6 +3,7 @@
 #include "app/PageRail.h"
 #include "app/Prompts.h"
 #include "app/ProxmoxBackups.h"
+#include "app/ProxmoxFirewall.h"
 #include "app/ProxmoxClient.h"
 #include "app/ProxmoxForm.h"
 #include "app/ProxmoxSummary.h"
@@ -158,6 +159,7 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
     }
     addPage(QStringLiteral("options"), tr("Options"), "settings");
     addWidgetPage(QStringLiteral("backup"), tr("Backup"), "archive", new ProxmoxBackups(client, guest_));
+    addWidgetPage(QStringLiteral("firewall"), tr("Firewall"), "brick-wall-fire", new ProxmoxFirewall(client, guest_));
     connect(rail_, &QListWidget::currentRowChanged, this, [this](int row) {
         stack_->setCurrentIndex(row);
         note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
