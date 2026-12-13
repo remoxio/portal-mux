@@ -290,6 +290,11 @@ namespace look {
 void applyMac(); // Look_mac.mm
 #endif
 
+QColor usageColor(double share, const QColor& normal)
+{
+    return share > 0.9 ? QColor(0xce, 0x3c, 0x3c) : share > 0.75 ? QColor(0xff, 0xae, 0x0b) : normal;
+}
+
 QFont systemFont(QFontDatabase::SystemFont kind)
 {
     QFont font = QFontDatabase::systemFont(kind);

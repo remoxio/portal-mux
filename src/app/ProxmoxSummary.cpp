@@ -1,7 +1,10 @@
 #include "app/ProxmoxSummary.h"
 #include "app/Icons.h"
+#include "app/Look.h"
 #include "app/ProxmoxClient.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
 #include <QGridLayout>
@@ -14,11 +17,11 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QProgressBar>
 #include <QRegularExpression>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTextBrowser>
+#include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
 
@@ -224,10 +227,41 @@ QString duration(long long seconds)
     return (days == 1 ? QCoreApplication::translate("ProxmoxSummary", "1 day %1") : QCoreApplication::translate("ProxmoxSummary", "%1 days %2").arg(days)).arg(time);
 }
 
-void setBar(QProgressBar* bar, double used, double max)
+} // namespace
+
+// A usage bar as the web UI's: amber over 75%, red over 90%
+class UsageBar : public QWidget {
+public:
+    UsageBar() { setFixedHeight(5); }
+    void set(double share)
+    {
+        share_ = share;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        QColor track = palette().color(QPalette::Text);
+        track.setAlphaF(0.15);
+        p.setBrush(track);
+        p.drawRoundedRect(QRectF(rect()), 2.5, 2.5);
+        p.setBrush(look::usageColor(share_, palette().color(QPalette::Highlight)));
+        p.drawRoundedRect(QRectF(0, 0, width() * std::clamp(share_, 0.0, 1.0), height()), 2.5, 2.5);
+    }
+
+private:
+    double share_ = 0;
+};
+
+namespace {
+void setBar(UsageBar* bar, double used, double max)
 {
     bar->setVisible(max > 0);
-    bar->setValue(max > 0 ? int(std::lround(used / max * 1000)) : 0);
+    bar->set(max > 0 ? used / max : 0);
 }
 } // namespace
 
@@ -249,10 +283,7 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
         rows->addWidget(new QLabel(title), at, 1);
         rows->addWidget(r.value, at++, 2);
         if (bar) {
-            r.bar = new QProgressBar;
-            r.bar->setRange(0, 1000);
-            r.bar->setTextVisible(false);
-            r.bar->setFixedHeight(5);
+            r.bar = new UsageBar;
             rows->addWidget(r.bar, at++, 1, 1, 2);
         }
         return r;
@@ -271,6 +302,13 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
     disk_ = row("hard-drive", tr("Bootdisk size"), true);
     gap();
     ips_ = row("network", tr("IPs"), false);
+    ipBox_ = new QWidget; // the label for "none", a line with a copy button per address
+    auto* ipLines = new QVBoxLayout(ipBox_);
+    ipLines->setContentsMargins(0, 0, 0, 0);
+    ipLines->setSpacing(0);
+    rows->removeWidget(ips_.value);
+    ipLines->addWidget(ips_.value);
+    rows->addWidget(ipBox_, at - 1, 2);
     rows->setRowStretch(at, 1);
 
     auto* notesBox = new QGroupBox(tr("Notes"));
@@ -404,16 +442,50 @@ void ProxmoxSummary::showStatus(const QByteArray& json)
     disk_.value->setText(n("disk") > 0 ? usage(n("disk"), n("maxdisk")) : proxmox::humanSize((long long)n("maxdisk")));
     setBar(disk_.bar, n("disk"), n("disk") > 0 ? n("maxdisk") : 0); // a VM's use isn't reported: no bar, as the web UI's
 
-    if (status != QLatin1String("running")) return ips_.value->setText(QStringLiteral("—"));
-    if (!container_ && !o.value(QLatin1String("agent")).toVariant().toBool()) return ips_.value->setText(tr("Guest Agent not configured"));
+    if (status != QLatin1String("running")) return showAddresses({}, QStringLiteral("—"));
+    if (!container_ && !o.value(QLatin1String("agent")).toVariant().toBool()) return showAddresses({}, tr("Guest Agent not configured"));
     if (!client_ || ticks_ % 6 != 1) return; // every 30 s
     const QPointer<ProxmoxSummary> self = this;
     client_->call("GET", ProxmoxClient::guestPath(guest_, container_ ? QStringLiteral("interfaces") : QStringLiteral("agent/network-get-interfaces")), {},
                   [self](const QByteArray& body) {
                       if (!self) return;
-                      const QStringList ips = proxmox::guestAddresses(body);
-                      self->ips_.value->setText(ips.isEmpty() ? tr("No network information") : ips.join(QLatin1Char('\n')));
+                      self->showAddresses(proxmox::guestAddresses(body), tr("No network information"));
                   }, [self, this](const QString&) {
-                      if (self) ips_.value->setText(container_ ? tr("No network information") : tr("Guest Agent not running"));
+                      if (self) showAddresses({}, container_ ? tr("No network information") : tr("Guest Agent not running"));
                   });
+}
+
+void ProxmoxSummary::showAddresses(const QStringList& ips, const QString& none)
+{
+    ips_.value->setText(none);
+    ips_.value->setVisible(ips.isEmpty());
+    if (ips == shownIps_) return; // the lines kept: a selection or hover in them stays
+    shownIps_ = ips;
+    QLayout* lines = ipBox_->layout();
+    while (lines->count() > 1) {
+        QLayoutItem* item = lines->takeAt(1);
+        delete item->widget();
+        delete item;
+    }
+    for (const QString& ip : ips) {
+        auto* line = new QWidget;
+        auto* layout = new QHBoxLayout(line);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(2);
+        auto* address = new QLabel(ip);
+        address->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto* copy = new QToolButton;
+        copy->setIcon(icons::lucide("copy"));
+        copy->setIconSize(QSize(14, 14));
+        copy->setAutoRaise(true);
+        copy->setToolTip(tr("Copy %1").arg(ip));
+        connect(copy, &QToolButton::clicked, copy, [copy, ip] {
+            QGuiApplication::clipboard()->setText(ip);
+            QToolTip::showText(copy->mapToGlobal(QPoint(0, copy->height())), tr("Copied"), copy);
+        });
+        layout->addWidget(address);
+        layout->addWidget(copy);
+        layout->addStretch();
+        lines->addWidget(line);
+    }
 }

@@ -165,6 +165,7 @@ public:
         icons::lucide(row.icon, muted ? dim : text).paint(p, QRect(left, cy - 8, 16, 16));
         left += 22;
         const QRect slot(right - 15, cy - 8, 16, 16); // a state icon's, a server's dot
+        const QColor normal = selected ? text : opt.palette.color(QPalette::Highlight); // a bar's or graph's below 75%
         if (row.kind == Row::Server) {
             p->setRenderHint(QPainter::Antialiasing);
             p->setPen(Qt::NoPen);
@@ -183,7 +184,7 @@ public:
             p->setPen(Qt::NoPen);
             p->setBrush(track);
             p->drawRoundedRect(bar, 2, 2);
-            p->setBrush(selected ? text : row.memory >= 0.9 ? orange : opt.palette.color(QPalette::Highlight));
+            p->setBrush(look::usageColor(row.memory, normal));
             p->drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * std::clamp(row.memory, 0.0, 1.0), bar.height()), 2, 2);
             right = int(bar.left()) - 8;
         } else if (row.kind == Row::Guest) {
@@ -193,11 +194,11 @@ public:
             p->setPen(dim);
             p->drawText(QRect(right - w + 1, opt.rect.top(), w, opt.rect.height()), Qt::AlignRight | Qt::AlignVCenter, row.right);
             right -= w + 8;
-            if (row.graph) {
-                const QRect graph(right - 35, cy - 7, 36, 14);
-                paintCpuGraph(p, graph, row.cpu, dim, selected ? text : opt.palette.color(QPalette::Highlight));
-                right = graph.left() - 8;
-            }
+        }
+        if (row.graph) { // coloured by the newest sample
+            const QRect graph(right - 35, cy - 7, 36, 14);
+            paintCpuGraph(p, graph, row.cpu, dim, look::usageColor(row.cpu.empty() ? 0 : row.cpu.back() / 100.0, normal));
+            right = graph.left() - 8;
         }
         if (!row.right.isEmpty() && row.kind == Row::Node) {
             p->setPen(dim);
@@ -688,12 +689,14 @@ void ProxmoxView::rebuild()
             node->setData(0, KeyRole, QStringLiteral("node:%1/%2").arg(id, QString::fromStdString(n.name)));
             Row nodeRow{Row::Node, "server", QString::fromStdString(n.name), n.online ? QString() : tr("Offline"), !n.online};
             if (n.online && n.maxmem) nodeRow.memory = double(n.mem) / double(n.maxmem);
+            nodeRow.graph = n.online;
+            if (n.online) nodeRow.cpu = history("node/" + n.name);
             node->setData(0, RowRole, QVariant::fromValue(nodeRow));
             QString nodeTip = tr("Node %1 · %2").arg(QString::fromStdString(n.name), n.online ? tr("online") : tr("offline"));
             if (n.online)
                 nodeTip += tr("\nCPU %1% of %2 · RAM %3 of %4 GiB · up %5").arg(qRound(n.cpu * 100)).arg(n.maxcpu).arg(gib(n.mem), gib(n.maxmem),
                                                                                                           uptimeText(n.uptime)) +
-                           tr("\nThe bar: its memory use");
+                           tr("\nThe graph: its CPU use over the last 200 seconds; the bar: its memory use");
             node->setToolTip(0, nodeTip);
             for (const Guest& g : client->resources().guests) {
                 if (g.node != n.name) continue;

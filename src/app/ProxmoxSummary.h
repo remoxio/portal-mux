@@ -10,7 +10,7 @@ class ProxmoxClient;
 class QComboBox;
 class QGroupBox;
 class QLabel;
-class QProgressBar;
+class UsageBar;
 class QTextBrowser;
 class RrdChart;
 
@@ -31,11 +31,12 @@ protected:
 private:
     struct Row {
         QLabel* value = nullptr;
-        QProgressBar* bar = nullptr;
+        UsageBar* bar = nullptr;
     };
     void refresh();
     void loadGraphs();
     void showStatus(const QByteArray& json);
+    void showAddresses(const QStringList& ips, const QString& none = {}); // none: the text when there are none
 
     QPointer<ProxmoxClient> client_;
     proxmox::Guest guest_;
@@ -45,6 +46,8 @@ private:
     QGroupBox* statusBox_;
     QWidget* graphs_;
     Row status_, ha_, node_, unprivileged_, cpu_, memory_, host_, swap_, disk_, ips_;
+    QWidget* ipBox_;
+    QStringList shownIps_;
     QTextBrowser* notes_;
     QComboBox* timeframe_;
     std::vector<RrdChart*> charts_;

@@ -261,18 +261,25 @@ def make_certs(d):
     os.chmod(p("server-key.pem"), 0o644)  # qemu reads it
 
 
+BUSY = {200}  # near 100% CPU, 88% memory: the usage colours
+
+
+def usage(vmid):
+    return (random.uniform(0.97, 1.0), 3584 << 20) if vmid in BUSY else (random.uniform(0.03, 0.6), 1536 << 20)
+
+
 def resources():
     out = []
     for n, s in NODES.items():
         node = dict(type="node", id="node/" + n, node=n, status=s)
         if s == "online":
-            node.update(cpu=random.uniform(0.02, 0.35), maxcpu=8, mem=random.randint(9 << 30, 11 << 30), maxmem=32 << 30,
+            node.update(cpu=random.uniform(0.02, 0.35), maxcpu=8, mem=(30 << 30) if n == "pve2" else random.randint(9 << 30, 11 << 30), maxmem=32 << 30,
                         uptime=int(time.time() - STARTED) + 273600)
         out.append(node)
     for vmid, g in GUESTS.items():
         running = g["status"] == "running"
         out.append(dict(type=g["type"], id=f"{g['type']}/{vmid}", vmid=vmid, node=g["node"], name=g["name"], status=g["status"],
-                        template=g.get("template", 0), cpu=random.uniform(0.03, 0.6) if running else 0, mem=(1536 << 20) if running else 0,
+                        template=g.get("template", 0), cpu=usage(vmid)[0] if running else 0, mem=usage(vmid)[1] if running else 0,
                         maxmem=4096 << 20, **({"lock": g["lock"]} if g.get("lock") else {})))
     return out
 
@@ -613,7 +620,7 @@ class Api(http.server.BaseHTTPRequestHandler):
                     return self.reply(500, message="does not exist\n")
                 running = g["status"] == "running"
                 status = {"status": g["status"], "vmid": int(parts[6]), "name": g["name"], "qmpstatus": g.get("qmp", g["status"]), "cpus": 4,
-                          "cpu": random.uniform(0.02, 0.3) if running else 0, "mem": (1536 << 20) if running else 0, "maxmem": 4 << 30,
+                          "cpu": usage(int(parts[6]))[0] if running else 0, "mem": usage(int(parts[6]))[1] if running else 0, "maxmem": 4 << 30,
                           "disk": (3 << 30) if g["type"] == "lxc" and running else 0, "maxdisk": 32 << 30, "uptime": int(time.time() - STARTED) + 93784 if running else 0,
                           "ha": {"managed": 0}, "agent": 1 if str(CONFIGS.get(int(parts[6]), {}).get("agent", "0")).startswith("1") else 0}
                 if g["type"] == "qemu":

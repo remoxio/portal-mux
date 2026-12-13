@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QFont>
 #include <QFontDatabase>
 
@@ -16,6 +17,7 @@ namespace look {
 
 // Windows: WinUI's fonts; elsewhere Qt's
 QFont systemFont(QFontDatabase::SystemFont kind);
+QColor usageColor(double share, const QColor& normal); // as Proxmox's web UI: amber over 75%, red over 90%
 // Windows: WinUI's metrics and fonts; macOS: AppKit's (Look_mac.mm)
 void apply();
 // a selected row as Dolphin's: the accent faint inside and a line of it around; the text keeps its colour
