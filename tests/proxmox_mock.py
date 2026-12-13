@@ -867,6 +867,13 @@ class Api(http.server.BaseHTTPRequestHandler):
                     b["protected"] = int(form["protected"])
                 print("content:", volid, form, flush=True)
                 return self.reply(200, None)
+        if len(parts) == 10 and parts[3] == "nodes" and parts[7] == "snapshot" and parts[9] == "config":
+            with lock:
+                snap = next((x for x in SNAPSHOTS.get(int(parts[6]), []) if x["name"] == parts[8]), None)
+                if not snap:
+                    return self.reply(500, message=f"snapshot '{parts[8]}' does not exist\n")
+                snap["description"] = form.get("description", "")
+                return self.reply(200, None)
         if len(parts) != 8 or parts[3] != "nodes" or parts[7] not in ("config", "resize", "cloudinit"):
             return self.reply(501, reason=f"Method 'PUT {self.path}' not implemented")
         with lock:

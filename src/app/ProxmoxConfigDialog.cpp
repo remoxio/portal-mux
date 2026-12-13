@@ -3,6 +3,7 @@
 #include "app/PageRail.h"
 #include "app/Prompts.h"
 #include "app/ProxmoxBackups.h"
+#include "app/ProxmoxSnapshots.h"
 #include "app/ProxmoxFirewall.h"
 #include "app/ProxmoxClient.h"
 #include "app/ProxmoxForm.h"
@@ -159,6 +160,7 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
     }
     addPage(QStringLiteral("options"), tr("Options"), "settings");
     addWidgetPage(QStringLiteral("backup"), tr("Backup"), "archive", new ProxmoxBackups(client, guest_));
+    if (!guest_.isTemplate) addWidgetPage(QStringLiteral("snapshots"), tr("Snapshots"), "rotate-ccw-clock", new ProxmoxSnapshots(client, guest_));
     addWidgetPage(QStringLiteral("firewall"), tr("Firewall"), "brick-wall-fire", new ProxmoxFirewall(client, guest_));
     connect(rail_, &QListWidget::currentRowChanged, this, [this](int row) {
         stack_->setCurrentIndex(row);
