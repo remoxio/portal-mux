@@ -4,6 +4,9 @@
 #include "app/LibvirtConsole.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QDomDocument>
+#include <QFileInfo>
 #include <QPointer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -15,6 +18,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <utility>
 
 using rdc::Connection;
 
@@ -273,94 +277,383 @@ bool LibvirtVms::allowed(Action action, State state)
     return false;
 }
 
-// ISO files in the host's active storage pools
-static QStringList isoVolumes(virConnectPtr conn)
+namespace {
+
+QString libvirtError() { return QString::fromUtf8(virGetLastErrorMessage()); }
+
+QString gone() { return LibvirtVms::tr("The virtual machine is gone, or libvirt is not reachable."); }
+
+// a string libvirt allocated
+QString taken(char* text)
 {
-    QStringList isos;
-    virStoragePoolPtr* pools = nullptr;
-    const int n = virConnectListAllStoragePools(conn, &pools, VIR_CONNECT_LIST_STORAGE_POOLS_ACTIVE);
-    for (int i = 0; i < n; ++i) {
-        virStoragePoolRefresh(pools[i], 0); // files added since
-        virStorageVolPtr* volumes = nullptr;
-        const int m = virStoragePoolListAllVolumes(pools[i], &volumes, 0);
-        for (int j = 0; j < m; ++j) {
-            if (char* path = virStorageVolGetPath(volumes[j])) {
-                if (const QString p = QString::fromUtf8(path); p.endsWith(QLatin1String(".iso"), Qt::CaseInsensitive)) isos << p;
-                std::free(path);
-            }
-            virStorageVolFree(volumes[j]);
-        }
-        std::free(volumes);
-        virStoragePoolFree(pools[i]);
-    }
-    std::free(pools);
-    isos.sort(Qt::CaseInsensitive);
-    return isos;
+    const QString out = text ? QString::fromUtf8(text) : QString();
+    std::free(text);
+    return out;
 }
 
-// shortcut: on the UI thread like the listing, a remote host's round trips block it briefly
-std::optional<VmSettings> LibvirtVms::settings(const std::string& uuid, QString& error) const
+QDomElement parsed(QDomDocument& doc, const QString& xml)
 {
-    virDomainPtr dom = connected() ? virDomainLookupByUUIDString(worker_->conn, uuid.c_str()) : nullptr;
-    char* xml = dom ? virDomainGetXMLDesc(dom, VIR_DOMAIN_XML_INACTIVE | VIR_DOMAIN_XML_SECURE) : nullptr;
-    virNodeInfo node{};
-    if (!xml || virNodeGetInfo(worker_->conn, &node) < 0) {
-        error = dom ? QString::fromUtf8(virGetLastErrorMessage()) : tr("The virtual machine is gone, or libvirt is not reachable.");
-        std::free(xml);
-        if (dom) virDomainFree(dom);
-        return std::nullopt;
+    doc.setContent(xml);
+    return doc.documentElement();
+}
+
+} // namespace
+
+// a domain looked up by its uuid, freed with it
+struct LibvirtVms::Domain {
+    virDomainPtr p = nullptr;
+    Domain(const LibvirtVms* vms, const std::string& uuid)
+    {
+        if (vms->connected()) p = virDomainLookupByUUIDString(vms->worker_->conn, uuid.c_str());
     }
-    VmSettings s = domainSettings(QString::fromUtf8(xml));
-    std::free(xml);
-    s.maxCpus = int(node.cpus);
-    s.maxMemoryMiB = int(node.memory / 1024);
-    s.isos = isoVolumes(worker_->conn);
-    s.localFiles = !remote();
-    s.running = virDomainIsActive(dom) == 1;
-    virDomainFree(dom);
+    ~Domain()
+    {
+        if (p) virDomainFree(p);
+    }
+    Domain(const Domain&) = delete;
+    Domain& operator=(const Domain&) = delete;
+    bool active() const { return virDomainIsActive(p) == 1; }
+    unsigned config() const { return VIR_DOMAIN_AFFECT_CONFIG | (active() ? VIR_DOMAIN_AFFECT_LIVE : 0); }
+};
+
+QString LibvirtVms::domainXml(const std::string& uuid, bool live, QString& error) const
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return error = gone(), QString();
+    char* xml = virDomainGetXMLDesc(dom.p, VIR_DOMAIN_XML_SECURE | (live ? 0 : VIR_DOMAIN_XML_INACTIVE));
+    if (!xml) xml = virDomainGetXMLDesc(dom.p, live ? 0 : VIR_DOMAIN_XML_INACTIVE); // read-only: no passwords
+    if (!xml) error = libvirtError();
+    return taken(xml);
+}
+
+QString LibvirtVms::define(const QString& xml)
+{
+    if (!connected()) return gone();
+    virDomainPtr d = virDomainDefineXML(worker_->conn, xml.toUtf8().constData());
+    if (!d) return libvirtError();
+    virDomainFree(d);
+    return {};
+}
+
+QString LibvirtVms::liveDevice(const std::string& uuid, DeviceOp op, const QString& xml)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    const QByteArray x = xml.toUtf8();
+    const int rc = op == DeviceOp::Attach   ? virDomainAttachDeviceFlags(dom.p, x.constData(), VIR_DOMAIN_AFFECT_LIVE)
+                   : op == DeviceOp::Detach ? virDomainDetachDeviceFlags(dom.p, x.constData(), VIR_DOMAIN_AFFECT_LIVE)
+                                            : virDomainUpdateDeviceFlags(dom.p, x.constData(), unsigned(VIR_DOMAIN_AFFECT_LIVE) | unsigned(VIR_DOMAIN_DEVICE_MODIFY_FORCE));
+    return rc < 0 ? libvirtError() : QString();
+}
+
+QString LibvirtVms::setLiveCpus(const std::string& uuid, int count)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    return virDomainSetVcpusFlags(dom.p, unsigned(count), VIR_DOMAIN_AFFECT_LIVE) < 0 ? libvirtError() : QString();
+}
+
+QString LibvirtVms::setLiveMemory(const std::string& uuid, long long kib)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    return virDomainSetMemoryFlags(dom.p, (unsigned long)kib, VIR_DOMAIN_AFFECT_LIVE) < 0 ? libvirtError() : QString();
+}
+
+QString LibvirtVms::setMetadata(const std::string& uuid, bool description, const QString& text)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    const QByteArray t = text.toUtf8();
+    return virDomainSetMetadata(dom.p, description ? VIR_DOMAIN_METADATA_DESCRIPTION : VIR_DOMAIN_METADATA_TITLE, text.isEmpty() ? nullptr : t.constData(),
+                                nullptr, nullptr, dom.config()) < 0
+               ? libvirtError()
+               : QString();
+}
+
+bool LibvirtVms::autostart(const std::string& uuid) const
+{
+    const Domain dom(this, uuid);
+    int on = 0;
+    return dom.p && virDomainGetAutostart(dom.p, &on) == 0 && on;
+}
+
+QString LibvirtVms::setAutostart(const std::string& uuid, bool on)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    return virDomainSetAutostart(dom.p, on) < 0 ? libvirtError() : QString();
+}
+
+QString LibvirtVms::rename(const std::string& uuid, const QString& name)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    if (virDomainRename(dom.p, name.toUtf8().constData(), 0) < 0) return libvirtError();
+    worker_->refresh();
+    return {};
+}
+
+QString LibvirtVms::capabilities() const { return connected() ? taken(virConnectGetCapabilities(worker_->conn)) : QString(); }
+
+QString LibvirtVms::domainCapabilities(const QString& emulator, const QString& arch, const QString& machine, const QString& type) const
+{
+    if (!connected()) return {};
+    auto c = [](const QString& s) { return s.toUtf8(); };
+    const QByteArray e = c(emulator), a = c(arch), m = c(machine), t = c(type);
+    auto ptr = [](const QByteArray& b) { return b.isEmpty() ? nullptr : b.constData(); };
+    return taken(virConnectGetDomainCapabilities(worker_->conn, ptr(e), ptr(a), ptr(m), ptr(t), 0));
+}
+
+LibvirtVms::Host LibvirtVms::host() const
+{
+    Host h;
+    virNodeInfo node{};
+    if (!connected() || virNodeGetInfo(worker_->conn, &node) < 0) return h;
+    h.cpus = int(node.cpus);
+    h.memoryKiB = (long long)node.memory;
+    h.model = QString::fromUtf8(node.model);
+    h.hostname = taken(virConnectGetHostname(worker_->conn));
+    return h;
+}
+
+std::vector<LibvirtVms::Pool> LibvirtVms::pools() const
+{
+    std::vector<Pool> out;
+    virStoragePoolPtr* list = nullptr;
+    const int n = connected() ? virConnectListAllStoragePools(worker_->conn, &list, 0) : -1;
+    for (int i = 0; i < n; ++i) {
+        Pool p;
+        p.name = QString::fromUtf8(virStoragePoolGetName(list[i]));
+        int autostart = 0;
+        virStoragePoolGetAutostart(list[i], &autostart);
+        p.autostart = autostart;
+        p.active = virStoragePoolIsActive(list[i]) == 1;
+        QDomDocument doc;
+        const QDomElement root = parsed(doc, taken(virStoragePoolGetXMLDesc(list[i], 0)));
+        p.type = root.attribute(QStringLiteral("type"));
+        p.path = root.firstChildElement(QStringLiteral("target")).firstChildElement(QStringLiteral("path")).text();
+        if (p.active) {
+            virStoragePoolRefresh(list[i], 0); // files added since
+            virStoragePoolInfo info{};
+            if (virStoragePoolGetInfo(list[i], &info) == 0) {
+                p.capacity = (long long)info.capacity;
+                p.allocation = (long long)info.allocation;
+                p.available = (long long)info.available;
+            }
+            virStorageVolPtr* volumes = nullptr;
+            const int m = virStoragePoolListAllVolumes(list[i], &volumes, 0);
+            for (int j = 0; j < m; ++j) {
+                Volume v;
+                v.name = QString::fromUtf8(virStorageVolGetName(volumes[j]));
+                v.path = taken(virStorageVolGetPath(volumes[j]));
+                virStorageVolInfo vi{};
+                if (virStorageVolGetInfo(volumes[j], &vi) == 0) {
+                    v.capacity = (long long)vi.capacity;
+                    v.allocation = (long long)vi.allocation;
+                }
+                QDomDocument vdoc;
+                v.format = parsed(vdoc, taken(virStorageVolGetXMLDesc(volumes[j], 0)))
+                               .firstChildElement(QStringLiteral("target")).firstChildElement(QStringLiteral("format")).attribute(QStringLiteral("type"));
+                p.volumes.push_back(std::move(v));
+                virStorageVolFree(volumes[j]);
+            }
+            std::free(volumes);
+            std::sort(p.volumes.begin(), p.volumes.end(), [](const Volume& a, const Volume& b) { return a.name.compare(b.name, Qt::CaseInsensitive) < 0; });
+        }
+        out.push_back(std::move(p));
+        virStoragePoolFree(list[i]);
+    }
+    std::free(list);
+    return out;
+}
+
+QString LibvirtVms::createVolume(const QString& pool, const QString& name, long long bytes, const QString& format, QString& path)
+{
+    virStoragePoolPtr p = connected() ? virStoragePoolLookupByName(worker_->conn, pool.toUtf8().constData()) : nullptr;
+    if (!p) return connected() ? libvirtError() : gone();
+    const QByteArray xml = QStringLiteral("<volume><name>%1</name><capacity unit='bytes'>%2</capacity><target><format type='%3'/></target></volume>")
+                               .arg(name.toHtmlEscaped()).arg(bytes).arg(format.toHtmlEscaped()).toUtf8();
+    virStorageVolPtr v = virStorageVolCreateXML(p, xml.constData(), 0);
+    const QString error = v ? QString() : libvirtError();
+    if (v) {
+        path = taken(virStorageVolGetPath(v));
+        virStorageVolFree(v);
+    }
+    virStoragePoolFree(p);
+    return error;
+}
+
+QString LibvirtVms::resizeVolume(const QString& path, long long bytes)
+{
+    virStorageVolPtr v = connected() ? virStorageVolLookupByPath(worker_->conn, path.toUtf8().constData()) : nullptr;
+    if (!v) return connected() ? libvirtError() : gone();
+    const QString error = virStorageVolResize(v, (unsigned long long)bytes, 0) < 0 ? libvirtError() : QString();
+    virStorageVolFree(v);
+    return error;
+}
+
+QString LibvirtVms::deleteVolume(const QString& path)
+{
+    virStorageVolPtr v = connected() ? virStorageVolLookupByPath(worker_->conn, path.toUtf8().constData()) : nullptr;
+    if (!v) return connected() ? libvirtError() : gone();
+    const QString error = virStorageVolDelete(v, 0) < 0 ? libvirtError() : QString();
+    virStorageVolFree(v);
+    return error;
+}
+
+QString LibvirtVms::resizeLiveDisk(const std::string& uuid, const QString& target, long long bytes)
+{
+    const Domain dom(this, uuid);
+    if (!dom.p) return gone();
+    return virDomainBlockResize(dom.p, target.toUtf8().constData(), (unsigned long long)bytes, VIR_DOMAIN_BLOCK_RESIZE_BYTES) < 0 ? libvirtError() : QString();
+}
+
+QStringList LibvirtVms::networks() const
+{
+    QStringList names;
+    virNetworkPtr* list = nullptr;
+    const int n = connected() ? virConnectListAllNetworks(worker_->conn, &list, 0) : -1;
+    for (int i = 0; i < n; ++i) {
+        names << QString::fromUtf8(virNetworkGetName(list[i]));
+        virNetworkFree(list[i]);
+    }
+    std::free(list);
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+QStringList LibvirtVms::bridges() const
+{
+    QStringList names;
+    virInterfacePtr* list = nullptr;
+    const int n = connected() ? virConnectListAllInterfaces(worker_->conn, &list, VIR_CONNECT_LIST_INTERFACES_ACTIVE) : -1;
+    for (int i = 0; i < n; ++i) {
+        QDomDocument doc;
+        if (parsed(doc, taken(virInterfaceGetXMLDesc(list[i], 0))).attribute(QStringLiteral("type")) == QLatin1String("bridge"))
+            names << QString::fromUtf8(virInterfaceGetName(list[i]));
+        virInterfaceFree(list[i]);
+    }
+    std::free(list);
+#ifdef Q_OS_LINUX
+    if (n < 0 && !remote()) // no interface driver: this computer's own
+        for (const QString& name : QDir(QStringLiteral("/sys/class/net")).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+            if (QFileInfo::exists(QStringLiteral("/sys/class/net/%1/bridge").arg(name))) names << name;
+#endif
+    names.sort(Qt::CaseInsensitive);
+    return names;
+}
+
+std::vector<LibvirtVms::HostDevice> LibvirtVms::hostDevices() const
+{
+    std::vector<HostDevice> out;
+    virNodeDevicePtr* list = nullptr;
+    const int n = connected() ? virConnectListAllNodeDevices(worker_->conn, &list, VIR_CONNECT_LIST_NODE_DEVICES_CAP_USB_DEV | VIR_CONNECT_LIST_NODE_DEVICES_CAP_PCI_DEV) : -1;
+    for (int i = 0; i < n; ++i) {
+        QDomDocument doc;
+        const QDomElement cap = parsed(doc, taken(virNodeDeviceGetXMLDesc(list[i], 0))).firstChildElement(QStringLiteral("capability"));
+        virNodeDeviceFree(list[i]);
+        auto text = [&cap](const char* name) { return cap.firstChildElement(QLatin1String(name)).text(); };
+        auto id = [&cap](const char* name) { return cap.firstChildElement(QLatin1String(name)).attribute(QStringLiteral("id")); };
+        const QString product = text("product"), vendor = text("vendor");
+        HostDevice d;
+        d.type = cap.attribute(QStringLiteral("type")) == QLatin1String("pci") ? QStringLiteral("pci") : QStringLiteral("usb");
+        if (d.type == QLatin1String("usb")) {
+            if (text("device").toInt() == 1) continue; // a root hub
+            d.key = QStringLiteral("%1:%2").arg(id("vendor").mid(2), id("product").mid(2));
+            d.title = QStringLiteral("%1:%2 %3 %4").arg(text("bus").toInt(), 3, 10, QLatin1Char('0')).arg(text("device").toInt(), 3, 10, QLatin1Char('0'))
+                          .arg(vendor, product).trimmed();
+            d.xml = QStringLiteral("<hostdev mode='subsystem' type='usb' managed='yes'><source><vendor id='%1'/><product id='%2'/></source></hostdev>")
+                        .arg(id("vendor"), id("product"));
+        } else {
+            const int domain = text("domain").toInt(), bus = text("bus").toInt(), slot = text("slot").toInt(), function = text("function").toInt();
+            d.key = QStringLiteral("%1:%2:%3.%4").arg(domain, 4, 16, QLatin1Char('0')).arg(bus, 2, 16, QLatin1Char('0')).arg(slot, 2, 16, QLatin1Char('0')).arg(function);
+            d.title = QStringLiteral("%1 %2 %3").arg(d.key, vendor, product).trimmed();
+            d.xml = QStringLiteral("<hostdev mode='subsystem' type='pci' managed='yes'><source><address domain='0x%1' bus='0x%2' slot='0x%3' function='0x%4'/></source></hostdev>")
+                        .arg(domain, 4, 16, QLatin1Char('0')).arg(bus, 2, 16, QLatin1Char('0')).arg(slot, 2, 16, QLatin1Char('0')).arg(function);
+        }
+        out.push_back(std::move(d));
+    }
+    std::free(list);
+    std::sort(out.begin(), out.end(), [](const HostDevice& a, const HostDevice& b) { return a.title < b.title; });
+    return out;
+}
+
+std::optional<LibvirtVms::Stats> LibvirtVms::stats(const std::string& uuid) const
+{
+    const Domain dom(this, uuid);
+    virDomainInfo info{};
+    if (!dom.p || virDomainGetInfo(dom.p, &info) < 0) return std::nullopt;
+    Stats s;
+    s.cpuTime = info.cpuTime;
+    s.cpus = info.nrVirtCpu;
+    s.memoryKiB = (long long)info.memory;
+    s.maxMemoryKiB = (long long)info.maxMem;
+    virDomainStatsRecordPtr* records = nullptr;
+    virDomainPtr doms[] = {dom.p, nullptr};
+    if (virDomainListGetStats(doms, VIR_DOMAIN_STATS_BALLOON | VIR_DOMAIN_STATS_BLOCK | VIR_DOMAIN_STATS_INTERFACE, &records, 0) > 0) {
+        long long available = -1, unused = -1;
+        for (int i = 0; i < records[0]->nparams; ++i) {
+            const virTypedParameter& p = records[0]->params[i];
+            const QByteArray field(p.field);
+            const long long v = p.type == VIR_TYPED_PARAM_ULLONG ? (long long)p.value.ul : p.type == VIR_TYPED_PARAM_LLONG ? p.value.l : 0;
+            if (field == "balloon.available") available = v;
+            else if (field == "balloon.unused") unused = v;
+            else if (field.startsWith("block.") && field.endsWith(".rd.bytes")) s.read += v;
+            else if (field.startsWith("block.") && field.endsWith(".wr.bytes")) s.written += v;
+            else if (field.startsWith("net.") && field.endsWith(".rx.bytes")) s.received += v;
+            else if (field.startsWith("net.") && field.endsWith(".tx.bytes")) s.sent += v;
+        }
+        if (available >= 0 && unused >= 0) s.usedKiB = available - unused;
+    }
+    virDomainStatsRecordListFree(records);
     return s;
 }
 
-QString LibvirtVms::apply(const std::string& uuid, const VmSettings& was, const VmSettings& now)
+void LibvirtVms::guestInfo(const std::string& uuid, std::function<void(const GuestInfo&)> done) const
 {
-    virDomainPtr dom = connected() ? virDomainLookupByUUIDString(worker_->conn, uuid.c_str()) : nullptr;
-    if (!dom) return tr("The virtual machine is gone, or libvirt is not reachable.");
-    auto failed = [dom] {
-        const QString error = QString::fromUtf8(virGetLastErrorMessage());
-        virDomainFree(dom);
-        return error;
-    };
-    if (now.cpus != was.cpus || now.memoryMiB != was.memoryMiB || now.cdFirst != was.cdFirst) {
-        char* xml = virDomainGetXMLDesc(dom, VIR_DOMAIN_XML_INACTIVE | VIR_DOMAIN_XML_SECURE); // SECURE: keeps its display password
-        if (!xml) return failed();
-        const QByteArray changed = withSettings(QString::fromUtf8(xml), now).toUtf8();
-        std::free(xml);
-        virDomainPtr defined = changed.isEmpty() ? nullptr : virDomainDefineXML(worker_->conn, changed.constData());
-        if (!defined) return failed();
-        virDomainFree(defined);
-    }
-    if (now.iso != was.iso) {
-        // each from its own definition: the running one may boot in another order until its next start
-        std::vector<unsigned> targets{VIR_DOMAIN_AFFECT_CONFIG};
-        if (virDomainIsActive(dom) == 1) targets.push_back(unsigned(VIR_DOMAIN_AFFECT_LIVE) | VIR_DOMAIN_DEVICE_MODIFY_FORCE);
-        for (const unsigned flags : targets) {
-            char* xml = virDomainGetXMLDesc(dom, flags & VIR_DOMAIN_AFFECT_LIVE ? 0 : VIR_DOMAIN_XML_INACTIVE);
-            if (!xml) return failed();
-            const QByteArray disk = cdromXml(QString::fromUtf8(xml), now.iso).toUtf8();
-            std::free(xml);
-            if (disk.isEmpty() || virDomainUpdateDeviceFlags(dom, disk.constData(), flags) < 0) return failed();
+    Domain dom(this, uuid);
+    if (!dom.p) return done(GuestInfo{.error = gone()});
+    virDomainPtr d = std::exchange(dom.p, nullptr);
+    std::thread([d, done = std::move(done)] {
+        GuestInfo g;
+        g.hostname = taken(virDomainGetHostname(d, VIR_DOMAIN_GET_HOSTNAME_AGENT));
+        if (g.hostname.isEmpty()) g.error = libvirtError();
+        virTypedParameterPtr params = nullptr;
+        int n = 0;
+        if (virDomainGetGuestInfo(d, VIR_DOMAIN_GUEST_INFO_OS | VIR_DOMAIN_GUEST_INFO_TIMEZONE, &params, &n, 0) == 0) {
+            for (int i = 0; i < n; ++i) {
+                if (params[i].type != VIR_TYPED_PARAM_STRING) continue;
+                const QByteArray field(params[i].field);
+                const QString value = QString::fromUtf8(params[i].value.s);
+                if (field == "os.pretty-name") g.os = value;
+                else if (field == "os.kernel-release") g.kernel = value;
+                else if (field == "timezone.name") g.timezone = value;
+            }
+            virTypedParamsFree(params, n);
         }
-    }
-    virDomainFree(dom);
-    return {};
+        virDomainInterfacePtr* ifaces = nullptr;
+        int count = virDomainInterfaceAddresses(d, &ifaces, VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_AGENT, 0);
+        if (count < 0) count = virDomainInterfaceAddresses(d, &ifaces, VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_LEASE, 0);
+        for (int i = 0; i < count; ++i) {
+            proxmox::GuestNic nic{QString::fromUtf8(ifaces[i]->name), QString::fromUtf8(ifaces[i]->hwaddr ? ifaces[i]->hwaddr : ""), {}};
+            for (unsigned j = 0; j < ifaces[i]->naddrs; ++j)
+                nic.addresses << QStringLiteral("%1/%2").arg(QString::fromUtf8(ifaces[i]->addrs[j].addr)).arg(ifaces[i]->addrs[j].prefix);
+            g.nics.push_back(std::move(nic));
+            virDomainInterfaceFree(ifaces[i]);
+        }
+        std::free(ifaces);
+        virDomainFree(d);
+        QMetaObject::invokeMethod(qApp, [done, g] { done(g); });
+    }).detach();
 }
 
 std::vector<VmSnapshot> LibvirtVms::snapshots(const std::string& uuid, QString& error) const
 {
-    virDomainPtr dom = connected() ? virDomainLookupByUUIDString(worker_->conn, uuid.c_str()) : nullptr;
+    const Domain dom(this, uuid);
     virDomainSnapshotPtr* list = nullptr;
-    const int n = dom ? virDomainListAllSnapshots(dom, &list, 0) : -1;
-    if (n < 0) error = dom ? QString::fromUtf8(virGetLastErrorMessage()) : tr("The virtual machine is gone, or libvirt is not reachable.");
+    const int n = dom.p ? virDomainListAllSnapshots(dom.p, &list, 0) : -1;
+    if (n < 0) error = dom.p ? libvirtError() : gone();
     std::vector<VmSnapshot> snapshots;
     for (int i = 0; i < n; ++i) {
         if (char* xml = virDomainSnapshotGetXMLDesc(list[i], 0)) {
@@ -372,28 +665,43 @@ std::vector<VmSnapshot> LibvirtVms::snapshots(const std::string& uuid, QString& 
         virDomainSnapshotFree(list[i]);
     }
     std::free(list);
-    if (dom) virDomainFree(dom);
     std::sort(snapshots.begin(), snapshots.end(), [](const VmSnapshot& a, const VmSnapshot& b) { return a.created < b.created; });
     return snapshots;
 }
 
-void LibvirtVms::snapshot(const std::string& uuid, SnapshotOp op, const QString& name, std::function<void(const QString&)> done)
+void LibvirtVms::snapshot(const std::string& uuid, SnapshotOp op, const VmSnapshot& snapshot, std::function<void(const QString&)> done)
 {
-    virDomainPtr dom = connected() ? virDomainLookupByUUIDString(worker_->conn, uuid.c_str()) : nullptr;
-    if (!dom) return done(tr("The virtual machine is gone, or libvirt is not reachable."));
-    std::thread([dom, op, name, done = std::move(done)] {
+    Domain dom(this, uuid);
+    if (!dom.p) return done(gone());
+    virDomainPtr d = std::exchange(dom.p, nullptr);
+    std::thread([d, op, snapshot, done = std::move(done)] {
         int rc = -1;
+        const QByteArray name = snapshot.name.toUtf8();
         if (op == SnapshotOp::Take) {
-            const QByteArray xml = QStringLiteral("<domainsnapshot><name>%1</name></domainsnapshot>").arg(name.toHtmlEscaped()).toUtf8();
-            virDomainSnapshotPtr s = virDomainSnapshotCreateXML(dom, xml.constData(), 0); // libvirt's default: with its memory while it runs
+            const QByteArray xml = QStringLiteral("<domainsnapshot><name>%1</name><description>%2</description></domainsnapshot>")
+                                       .arg(snapshot.name.toHtmlEscaped(), snapshot.description.toHtmlEscaped()).toUtf8();
+            virDomainSnapshotPtr s = virDomainSnapshotCreateXML(d, xml.constData(), 0); // libvirt's default: with its memory while it runs
             rc = s ? 0 : -1;
             if (s) virDomainSnapshotFree(s);
-        } else if (virDomainSnapshotPtr s = virDomainSnapshotLookupByName(dom, name.toUtf8().constData(), 0)) {
-            rc = op == SnapshotOp::Revert ? virDomainRevertToSnapshot(s, 0) : virDomainSnapshotDelete(s, 0);
+        } else if (virDomainSnapshotPtr s = virDomainSnapshotLookupByName(d, name.constData(), 0)) {
+            if (op == SnapshotOp::Edit) { // its description: redefined, as virt-manager does
+                QDomDocument doc;
+                QDomElement root = parsed(doc, taken(virDomainSnapshotGetXMLDesc(s, VIR_DOMAIN_SNAPSHOT_XML_SECURE)));
+                QDomElement description = root.firstChildElement(QStringLiteral("description"));
+                if (description.isNull()) description = root.insertAfter(doc.createElement(QStringLiteral("description")), root.firstChildElement(QStringLiteral("name"))).toElement();
+                while (description.hasChildNodes()) description.removeChild(description.firstChild());
+                description.appendChild(doc.createTextNode(snapshot.description));
+                const unsigned flags = VIR_DOMAIN_SNAPSHOT_CREATE_REDEFINE | (virDomainSnapshotIsCurrent(s, 0) == 1 ? VIR_DOMAIN_SNAPSHOT_CREATE_CURRENT : 0);
+                virDomainSnapshotPtr r = virDomainSnapshotCreateXML(d, doc.toString().toUtf8().constData(), flags);
+                rc = r ? 0 : -1;
+                if (r) virDomainSnapshotFree(r);
+            } else {
+                rc = op == SnapshotOp::Revert ? virDomainRevertToSnapshot(s, 0) : virDomainSnapshotDelete(s, 0);
+            }
             virDomainSnapshotFree(s);
         }
-        const QString error = rc < 0 ? QString::fromUtf8(virGetLastErrorMessage()) : QString();
-        virDomainFree(dom);
+        const QString error = rc < 0 ? libvirtError() : QString();
+        virDomainFree(d);
         QMetaObject::invokeMethod(qApp, [done, error] { done(error); });
     }).detach();
 }

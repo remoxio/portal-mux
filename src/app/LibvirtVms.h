@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/Proxmox.h"
 #include "app/VmSettings.h"
 #include "core/Connection.h"
 #include "core/Session.h"
@@ -46,11 +47,64 @@ public:
     std::unique_ptr<rdc::TerminalSession> serialConsole(const std::string& uuid, rdc::TerminalListener& listener) const; // null: unreachable
     // Asynchronous; new state via changed(), errors via failed()
     void control(const std::string& uuid, Action action);
-    std::optional<VmSettings> settings(const std::string& uuid, QString& error) const;
-    QString apply(const std::string& uuid, const VmSettings& was, const VmSettings& now); // the error, empty if done
+    // Its definition: as it runs (live) or as its next start uses it; with its display password
+    QString domainXml(const std::string& uuid, bool live, QString& error) const;
+    QString define(const QString& xml); // a persistent definition, a new VM's too; the error, empty if done
+    enum class DeviceOp { Attach, Detach, Update };
+    QString liveDevice(const std::string& uuid, DeviceOp op, const QString& xml); // the running VM's alone
+    QString setLiveCpus(const std::string& uuid, int count);
+    QString setLiveMemory(const std::string& uuid, long long kib);
+    QString setMetadata(const std::string& uuid, bool description, const QString& text); // or its title; live too while it runs
+    bool autostart(const std::string& uuid) const;
+    QString setAutostart(const std::string& uuid, bool on);
+    QString rename(const std::string& uuid, const QString& name);
+    QString capabilities() const;
+    QString domainCapabilities(const QString& emulator, const QString& arch, const QString& machine, const QString& type) const;
+    struct Host {
+        int cpus = 0;
+        long long memoryKiB = 0;
+        QString hostname, model;
+    };
+    Host host() const;
+    struct Volume {
+        QString name, path, format;
+        long long capacity = 0, allocation = 0;
+    };
+    struct Pool {
+        QString name, type, path;
+        bool active = false, autostart = false;
+        long long capacity = 0, allocation = 0, available = 0;
+        std::vector<Volume> volumes;
+    };
+    std::vector<Pool> pools() const; // refreshed, with their volumes
+    QString createVolume(const QString& pool, const QString& name, long long bytes, const QString& format, QString& path);
+    QString resizeVolume(const QString& path, long long bytes);
+    QString deleteVolume(const QString& path);
+    QString resizeLiveDisk(const std::string& uuid, const QString& target, long long bytes);
+    QStringList networks() const; // its virtual networks
+    QStringList bridges() const;  // the host's bridges; none if libvirt can't tell
+    struct HostDevice {
+        QString type;  // "usb", "pci"
+        QString key;   // vendor:product, or a PCI address: as hostdevs name them
+        QString title; // "001:004 Logitech, Inc. Unifying Receiver"
+        QString xml;   // a <hostdev> of it
+    };
+    std::vector<HostDevice> hostDevices() const;
+    struct Stats {
+        unsigned long long cpuTime = 0; // ns
+        int cpus = 0;
+        long long memoryKiB = 0, maxMemoryKiB = 0, usedKiB = -1; // used: as the guest sees it, -1 unknown
+        long long read = 0, written = 0, received = 0, sent = 0;   // bytes since it started
+    };
+    std::optional<Stats> stats(const std::string& uuid) const;
+    struct GuestInfo {
+        QString hostname, os, kernel, timezone, error; // error: no guest agent
+        std::vector<proxmox::GuestNic> nics; // the agent's, else DHCP leases
+    };
+    void guestInfo(const std::string& uuid, std::function<void(const GuestInfo&)> done) const; // off the UI thread
     std::vector<VmSnapshot> snapshots(const std::string& uuid, QString& error) const; // oldest first
     // Off the UI thread; `done` on it with the error, empty if done
-    void snapshot(const std::string& uuid, SnapshotOp op, const QString& name, std::function<void(const QString&)> done);
+    void snapshot(const std::string& uuid, SnapshotOp op, const VmSnapshot& snapshot, std::function<void(const QString&)> done);
 
 signals:
     void changed();
@@ -59,6 +113,7 @@ signals:
 
 private:
     struct Worker;
+    struct Domain;
     std::unique_ptr<Worker> worker_;
     QString name_;
     std::vector<Vm> vms_;

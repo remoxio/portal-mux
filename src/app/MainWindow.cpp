@@ -20,6 +20,7 @@
 #include "app/ProxmoxView.h"
 #include "app/Keymap.h"
 #ifdef PORTAL_MUX_LIBVIRT
+#include "app/KvmGuest.h"
 #include "app/LibvirtVms.h"
 #include "app/VmView.h"
 #endif
@@ -236,7 +237,7 @@ static QIcon protocolIcon(const QString& label)
     static const std::pair<const char*, const char*> glyphs[] = {
         {"RDP", "grid-2x2"}, {"VNC", "monitor"}, {"SPICE", "monitor-cog"}, {"SSH", "square-terminal"},
         {"SFTP", "folders"}, {"Android", "smartphone"}, {"Moonlight", "gamepad-2"}, {"Terminal", "terminal"}, {"Test", "image"},
-        {"Telnet", "network"}, {"Serial", "usb"}};
+        {"Telnet", "network"}, {"Serial", "usb"}, {"KVM", "monitor-cog"}};
     if (label == QLatin1String("Proxmox")) return icons::brand("proxmox-line");
     for (auto [name, glyph] : glyphs)
         if (label == QLatin1String(name)) return icons::lucide(glyph);
@@ -336,7 +337,7 @@ static DetachedWindow* activeDetached()
 
 static QWidget* sessionOf(QWidget* page) // what holds the session's properties: a Proxmox guest tab's shown console
 {
-    if (auto* guest = qobject_cast<ProxmoxSettings*>(page)) return guest->shownConsole();
+    if (auto* guest = qobject_cast<GuestTab*>(page)) return guest->shownConsole();
     return page;
 }
 
@@ -828,7 +829,6 @@ MainWindow::MainWindow(QWidget* parent)
     auto* vmView = kvm_ = new VmView(settings_);
     connect(vmView, &VmView::vmsChanged, this, &MainWindow::updateStatusInfo);
     connect(vmView, &VmView::openRequested, this, &MainWindow::openVmConsole);
-    connect(vmView, &VmView::serialRequested, this, [this](LibvirtVms* host, const std::string& uuid) { openVmSerial(host, uuid); });
     connect(vmView, &VmView::message, this, [this](const QString& text) { status_->showMessage(text, 5000); });
     addView("kvm", icons::lucide("monitor-cog"), tr("KVM Manager"), vmView, vmView->titleActions(), tr("Show &KVM Manager"));
 #endif
@@ -2593,27 +2593,66 @@ QScrollArea* MainWindow::createDisplay(const Connection& c)
 void MainWindow::openVmConsole(LibvirtVms* host, const std::string& uuid)
 {
 #ifdef PORTAL_MUX_LIBVIRT
-    const QString key = host->uri() + QLatin1Char('/') + QString::fromStdString(uuid);
-    for (int i = 0; i < tabs_->count(); ++i)
-        if (tabs_->widget(i)->property("vmKey").toString() == key) {
-            tabs_->setCurrentIndex(i);
-            tabs_->widget(i)->setFocus();
-            return;
+    const QString name = QStringLiteral("kvm:") + host->uri() + QLatin1Char('/') + QString::fromStdString(uuid);
+    if (auto* tab = findChild<KvmGuest*>(name)) {
+        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
+            window->raise();
+            window->activateWindow();
+        } else {
+            tabs_->setCurrentIndex(tabs_->indexOf(tab));
         }
-    const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
-    if (vm == host->vms().end()) return;
-    VmConsole* console = kvm_->console(host, uuid, [this, host, uuid](VmConsole* console) {
-        const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
-        if (vm == host->vms().end() || !vm->display) return;
-        const auto& d = *vm->display;
+        return;
+    }
+    const QPointer<LibvirtVms> alive = host;
+    KvmGuest* tab = kvm_->guestTab(host, uuid, [this, alive, uuid](const QString& which) -> QWidget* {
+        if (!alive) return nullptr;
+        LibvirtVms* host = alive;
         const QString where = host->remote() ? host->name() + QStringLiteral(" · ") : QString();
-        console->setProperty("protocol", protocolLabel(d.protocol));
-        console->setProperty("address", where + QStringLiteral("%1:%2").arg(QString::fromStdString(d.host)).arg(d.port > 0 ? d.port : d.number("tlsPort")));
-        console->setDisplay(createDisplay(d));
+        const bool serial = which == QLatin1String("serial");
+        VmConsole* console = kvm_->console(host, uuid, [this, alive, uuid, where, serial](VmConsole* console) {
+            if (!alive) return;
+            const auto vm = std::find_if(alive->vms().begin(), alive->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
+            if (vm == alive->vms().end()) return;
+            if (serial) {
+                Connection c;
+                c.protocol = Protocol::Serial;
+                c.name = vm->name + " (serial)";
+                c.host = vm->name;
+                TerminalView* terminal = createTerminal(c, where + tr("serial console"), QStringLiteral("Terminal"));
+                connect(terminal, &TerminalView::reconnectRequested, console, &VmConsole::closeDisplay); // its button opens a new one
+                console->setProperty("address", where + tr("serial console"));
+                console->setDisplay(terminal);
+                if (auto session = alive->serialConsole(uuid, *terminal)) terminal->start(std::move(session));
+                return;
+            }
+            if (!vm->display) return;
+            const auto& d = *vm->display;
+            console->setProperty("protocol", protocolLabel(d.protocol));
+            console->setProperty("address", where + QStringLiteral("%1:%2").arg(QString::fromStdString(d.host)).arg(d.port > 0 ? d.port : d.number("tlsPort")));
+            console->setDisplay(createDisplay(d));
+        }, serial);
+        const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
+        console->setProperty("protocol", serial ? QStringLiteral("Terminal")
+                                         : vm != host->vms().end() && vm->display ? protocolLabel(vm->display->protocol) : QStringLiteral("SPICE"));
+        connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // an undefined VM's tab closes on its own
+        connect(console, &VmConsole::changed, this, [this] {
+            updateSessionActions();
+            updateStatusInfo();
+        });
+        console->follow();
+        return console;
     });
-    console->setProperty("vmKey", key);
-    console->setProperty("protocol", vm->display ? protocolLabel(vm->display->protocol) : QStringLiteral("SPICE"));
-    addVmTab(console);
+    if (!tab) return;
+    tab->setObjectName(name);
+    tab->setProperty("protocol", QStringLiteral("KVM"));
+    connect(tab, &GuestTab::pageChanged, this, [this, tab] {
+        updateSessionActions();
+        updateStatusInfo();
+        if (!tab->consoleShown()) return;
+        if (RemoteView* view = viewOf(tab)) view->setFocus();
+        else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
+    });
+    addSessionTab(tab, tab->name(), tab->windowTitle());
 #else
     (void)host;
     (void)uuid;
@@ -2737,7 +2776,7 @@ ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
         }
         return tab;
     }
-    ProxmoxSettings* tab = proxmox_->guestTab(key, [this, key](ProxmoxSettings*, const QString& serial) -> QWidget* {
+    ProxmoxSettings* tab = proxmox_->guestTab(key, [this, key](const QString& serial) -> QWidget* {
         VmConsole* console = proxmox_->console(key, serial);
         if (!console) return nullptr;
         const bool terminal = key.section(QLatin1Char('/'), 2, 2) == QLatin1String("lxc") || !serial.isEmpty();
@@ -2839,45 +2878,6 @@ void MainWindow::openProxmoxTerminal(const QString&, QWidget* replace, const QSt
     console->setProperty("address", address);
     console->setDisplay(terminal);
     terminal->start(make(*terminal));
-}
-
-void MainWindow::openVmSerial(LibvirtVms* host, const std::string& uuid, QWidget* replace)
-{
-#ifdef PORTAL_MUX_LIBVIRT
-    if (!host) return; // removed meanwhile
-    const QString key = host->uri() + QLatin1Char('/') + QString::fromStdString(uuid);
-    for (int i = 0; i < tabs_->count() && !replace; ++i) // one per VM
-        if (tabs_->widget(i)->property("vmSerial").toString() == key) {
-            tabs_->setCurrentIndex(i);
-            tabs_->widget(i)->setFocus();
-            return;
-        }
-    const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
-    if (vm == host->vms().end()) return;
-    int at = -1;
-    if (replace) {
-        at = tabs_->indexOf(replace);
-        tabs_->removeTab(at);
-        replace->deleteLater();
-    }
-    Connection c;
-    c.protocol = Protocol::Serial;
-    c.name = vm->name + " (serial)";
-    c.host = vm->name;
-    const QString where = host->remote() ? host->name() + QStringLiteral(" · ") : QString();
-    TerminalView* terminal = addTerminalTab(c, where + tr("%1 · serial console").arg(QString::fromStdString(vm->name)), at);
-    terminal->setProperty("vmSerial", key);
-    connect(host, &QObject::destroyed, terminal, &QObject::deleteLater); // its host was removed
-    connect(terminal, &TerminalView::reconnectRequested, this, [this, terminal, uuid, alive = QPointer<LibvirtVms>(host)] {
-        openVmSerial(alive, uuid, terminal);
-    });
-    if (auto session = host->serialConsole(uuid, *terminal)) terminal->start(std::move(session));
-    terminal->setFocus();
-#else
-    (void)host;
-    (void)uuid;
-    (void)replace;
-#endif
 }
 
 std::string MainWindow::knownHostsFile() const { return (configDir_ + QStringLiteral("/known_hosts")).toStdString(); }
@@ -3224,7 +3224,7 @@ QList<QAction*> MainWindow::sessionTools(QWidget* page) const
 {
     if (!page) return {};
     const QString protocol = protocolOf(page);
-    auto* guest = qobject_cast<ProxmoxSettings*>(page);
+    auto* guest = qobject_cast<GuestTab*>(page);
     auto is = [&](std::initializer_list<const char*> names) {
         return std::any_of(names.begin(), names.end(), [&](const char* name) { return protocol == QLatin1String(name); });
     };
@@ -3489,7 +3489,7 @@ void MainWindow::applyFullScreen(bool on)
     fullScreenAction_->setText(on ? tr("Leave &Full Screen Mode") : tr("Switch to &Full Screen Mode"));
     fullScreenAction_->setIconText(on ? tr("Leave Full Screen") : tr("Full Screen"));
     fullScreenAction_->setIcon(icons::lucide(on ? "minimize" : "maximize"));
-    if (auto* guest = qobject_cast<ProxmoxSettings*>(tabPage())) guest->setFullScreen(on);
+    if (auto* guest = qobject_cast<GuestTab*>(tabPage())) guest->setFullScreen(on);
     if (on) {
         fullScreenPoll_.start();
     } else {

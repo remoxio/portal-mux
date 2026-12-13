@@ -22,6 +22,7 @@
 
 #include <winpr/input.h>
 
+#include <QDomDocument>
 #include <QFile>
 #include <QUrlQuery>
 #include <QJsonDocument>
@@ -227,42 +228,40 @@ static void domainXmlTests()
     assert(!connectionFromDomainXml(domain("<graphics type='egl-headless'/><video/>")));
     assert(!connectionFromDomainXml(domain("")));
 
-    const QString perDevice = QStringLiteral(
-        "<domain type='kvm'><vcpu placement='static' cpuset='0-7'>8</vcpu><memory unit='KiB'>4194304</memory>"
-        "<currentMemory unit='KiB'>4194304</currentMemory><os><type>hvm</type></os>"
-        "<cpu mode='host-passthrough'><topology sockets='1' dies='1' clusters='1' cores='4' threads='2'/></cpu><devices>"
-        "<disk type='file' device='disk'><source file='/v/a.qcow2'/><target dev='vda' bus='virtio'/><boot order='1'/></disk>"
-        "<disk type='file' device='cdrom'><driver name='qemu'/><source file='/iso/old.iso'/><target dev='sda' bus='sata'/><readonly/></disk>"
-        "<interface type='network'><boot order='2'/></interface><graphics type='spice' passwd='pw'/></devices></domain>");
-    auto flat = [](QString xml) { return xml.replace(QRegularExpression(QStringLiteral(">\\s+<")), QStringLiteral("><")); };
-    VmSettings s = domainSettings(perDevice);
-    assert(s.cpus == 8 && s.memoryMiB == 4096 && !s.cpusFixed && !s.memoryFixed && s.hasCd && s.iso == "/iso/old.iso" && !s.cdFirst);
-    s.cpus = 6;
-    s.memoryMiB = 8192;
-    s.cdFirst = true;
-    QString edited = flat(withSettings(perDevice, s));
-    VmSettings back = domainSettings(edited);
-    assert(back.cpus == 6 && back.memoryMiB == 8192 && back.cdFirst && back.iso == "/iso/old.iso");
-    assert(edited.contains("cores=\"3\"") && edited.contains("threads=\"2\"") && edited.contains("cpuset=\"0-7\"") && edited.contains("passwd=\"pw\""));
-    assert(edited.contains("<currentMemory unit=\"KiB\">8388608</currentMemory>"));
-    assert(edited.contains("<readonly/><boot order=\"1\"/></disk>") && edited.contains("<boot order=\"3\"/></interface>"));
-    s.cpus = 5; // no longer divisible by its 2 threads
-    s.cdFirst = false;
-    edited = flat(withSettings(edited, s));
-    assert(edited.contains("cores=\"5\"") && edited.contains("threads=\"1\"") && !domainSettings(edited).cdFirst);
-    assert(edited.contains("<readonly/><boot order=\"3\"/></disk>") && edited.contains("<boot order=\"2\"/></interface>"));
-
-    const QString legacy = QStringLiteral("<domain><vcpu current='2'>4</vcpu><memory>1048576</memory><os><type>hvm</type><boot dev='hd'/></os>"
-                                          "<devices><disk device='cdrom' type='file'><target dev='hdc'/></disk></devices></domain>");
-    s = domainSettings(legacy);
-    assert(s.cpus == 2 && s.hasCd && s.iso.isEmpty() && !s.cdFirst);
-    s.cdFirst = true;
-    edited = flat(withSettings(legacy, s));
-    assert(edited.contains("<boot dev=\"cdrom\"/><boot dev=\"hd\"/></os>") && edited.contains("<vcpu current=\"2\">4</vcpu>"));
-    assert(flat(cdromXml(legacy, "/iso/new.iso")).trimmed() == "<disk device=\"cdrom\" type=\"file\"><source file=\"/iso/new.iso\"/><target dev=\"hdc\"/></disk>");
-    assert(!cdromXml(perDevice, {}).contains("source") && cdromXml(perDevice, {}).contains("dev=\"sda\""));
-    const VmSettings numa = domainSettings("<domain><vcpu>2</vcpu><memory>2097152</memory><cpu><numa><cell id='0'/></numa></cpu></domain>");
-    assert(numa.memoryFixed && !numa.hasCd && !numa.cdFirst && withSettings("<broken", s).isEmpty());
+    const QString vm = QStringLiteral(
+        "<domain type='kvm'><name>t</name><vcpu placement='static' current='2'>4</vcpu><memory unit='GiB'>4</memory>"
+        "<currentMemory unit='KiB'>2097152</currentMemory><os firmware='efi'><type machine='pc-q35-9.2'>hvm</type><boot dev='hd'/></os>"
+        "<cpu mode='host-passthrough'><topology sockets='1' cores='2' threads='2'/></cpu><devices><emulator>/usr/bin/qemu</emulator>"
+        "<disk type='file' device='disk'><driver type='qcow2'/><source file='/v/a.qcow2'/><target dev='vda' bus='virtio'/><boot order='2'/></disk>"
+        "<disk type='file' device='cdrom'><target dev='sda' bus='sata'/><readonly/><address type='drive'/></disk>"
+        "<controller type='pci' index='1' model='pcie-root-port'/><controller type='usb' index='0' model='qemu-xhci'/>"
+        "<interface type='network'><mac address='52:54:00:12:34:56'/><source network='default'/><model type='virtio'/><boot order='1'/></interface>"
+        "<serial type='pty'><target port='0'/></serial><console type='pty'><target type='serial' port='0'/></console>"
+        "<graphics type='spice' autoport='yes'><listen type='address' address='127.0.0.1'/></graphics><memballoon model='virtio'/></devices></domain>");
+    QDomDocument doc;
+    doc.setContent(vm);
+    QDomElement root = doc.documentElement();
+    const std::vector<domxml::Row> rows = domxml::hardware(root, false);
+    QStringList titles;
+    for (const domxml::Row& r : rows) titles << r.title;
+    assert(titles.join(u'|') == "Memory|Processors|VirtIO Disk 1|SATA CDROM 1|NIC :12:34:56|Display Spice|Serial 1|Controller USB 0");
+    assert(rows[0].value == "2 GiB, at most 4 GiB" && rows[1].value.startsWith("2 of 4 (1 sockets, 2 cores, 2 threads), host-passthrough"));
+    assert(rows[1].same == "2 of 4 (1 sockets, 2 cores, 2 threads)" && rows[2].id == "disk:vda" && rows[2].value == "/v/a.qcow2 (qcow2)");
+    assert(rows[3].value == "Empty" && rows[4].id == "interface:52:54:00:12:34:56" && rows[4].value == "Virtual network 'default', virtio");
+    assert(rows[5].value == "Spice, listening on 127.0.0.1, port automatic" && domxml::device(root, rows[2].index).tagName() == "disk");
+    assert(domxml::nextTarget(root, "virtio") == "vdb" && domxml::nextTarget(root, "sata") == "sdb" && domxml::firmware(root) == "UEFI");
+    auto option = [&](const char* id) {
+        for (const domxml::Row& r : domxml::options(root))
+            if (r.id == id) return r.value;
+        return QString("?");
+    };
+    assert(option("boot") == "NIC :12:34:56, VirtIO Disk 1, Hard disk" && option("machine") == "Q35 (pc-q35-9.2)" && option("autostart").isEmpty());
+    std::vector<QDomElement> order = domxml::bootDevices(root);
+    std::reverse(order.begin(), order.end());
+    order.push_back(domxml::device(root, rows[3].index));
+    domxml::setBootOrder(root, order);
+    assert(option("boot") == "VirtIO Disk 1, NIC :12:34:56, SATA CDROM 1");
+    assert(domxml::elementXml(domxml::device(root, rows[3].index)).simplified().contains("<readonly/> <boot order=\"3\"/> <address"));
 
     const VmSnapshot running = snapshotFromXml("<domainsnapshot><name>before update</name><description>x</description><state>running</state>"
                                                "<creationTime>1763640000</creationTime><memory snapshot='internal'/><domain><name>vm</name></domain></domainsnapshot>");

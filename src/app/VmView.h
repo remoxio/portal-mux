@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/GuestTab.h"
 #include "app/LibvirtVms.h"
 #include "app/VmConsole.h"
 
@@ -10,6 +11,7 @@
 #include <vector>
 
 class Folding;
+class KvmGuest;
 class QAction;
 class QLabel;
 class QSettings;
@@ -23,14 +25,15 @@ public:
     explicit VmView(QSettings* settings, QWidget* parent = nullptr);
 
     QList<QAction*> titleActions() const;
-    VmConsole* console(LibvirtVms* host, const std::string& uuid, VmConsole::Open openDisplay); // its tab, with its power buttons
+    // its display's page, or with serial its serial console's
+    VmConsole* console(LibvirtVms* host, const std::string& uuid, VmConsole::Open openDisplay, bool serial = false);
+    KvmGuest* guestTab(LibvirtVms* host, const std::string& uuid, GuestTab::MakeConsole makeConsole); // with its power buttons
 
     static QString stateText(LibvirtVms::State state);
     void reloadServers(); // after Settings → SSH Servers changed
 
 signals:
     void openRequested(LibvirtVms* host, const std::string& uuid);
-    void serialRequested(LibvirtVms* host, const std::string& uuid);
     void message(const QString& text);
     void vmsChanged();
 
@@ -41,13 +44,11 @@ private:
     const LibvirtVms::Vm* selected() const;
     using Target = std::function<std::pair<LibvirtVms*, const LibvirtVms::Vm*>()>;
     struct Actions {
-        QAction *open, *serial, *settings, *snapshots, *start, *pause, *shutdown, *reboot, *save, *forceOff, *reset;
+        QAction *open, *start, *pause, *shutdown, *reboot, *save, *forceOff, *reset;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one VM's tab
     void updateActions(const Actions& a, LibvirtVms* host, const LibvirtVms::Vm* vm) const;
     void act(LibvirtVms* host, const LibvirtVms::Vm& vm, LibvirtVms::Action action);
-    void editSettings(LibvirtVms* host, const std::string& uuid);
-    void editSnapshots(LibvirtVms* host, const std::string& uuid);
     LibvirtVms* addHost(const QString& name, const std::string& uri);
     void putHost(LibvirtVms* old, const QString& name, const std::string& uri, const QString& server); // old null: a new one
     void editHost(LibvirtVms* host); // null: a new one

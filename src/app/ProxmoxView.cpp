@@ -256,7 +256,7 @@ std::pair<ProxmoxClient*, std::optional<Guest>> ProxmoxView::find(const QString&
     return {*client, std::nullopt};
 }
 
-ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*, const QString&)> makeConsole)
+ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget*(const QString&)> makeConsole)
 {
     const auto [client, g] = find(key);
     if (!client || !g) return nullptr;

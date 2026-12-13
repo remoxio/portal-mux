@@ -33,7 +33,7 @@ public:
     // its console, a page of its tab; serial: a VM's serial port as a terminal; null if its server is gone
     VmConsole* console(const QString& key, const QString& serial = {});
     // its tab, with its power buttons; null if it is gone
-    ProxmoxSettings* guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*, const QString&)> makeConsole);
+    ProxmoxSettings* guestTab(const QString& key, std::function<QWidget*(const QString&)> makeConsole);
     // key: "<server id>/<node>/<type>/<vmid>"
     void requestConsole(const QString& key, QWidget* replace, const QString& serial = {});
 

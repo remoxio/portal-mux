@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/GuestTab.h"
 #include "app/Proxmox.h"
 
 #include <QWidget>
@@ -23,19 +24,15 @@ class Window;
 
 // A guest's tab, its pages as the web UI's: Summary, Console, a VM's Hardware, Cloud-Init and Options (a container's Resources,
 // Network, DNS and Options), Backup, Snapshots, Firewall. What waits for the next start in orange.
-class ProxmoxSettings : public QWidget {
+class ProxmoxSettings : public GuestTab {
     Q_OBJECT
 public:
-    // when a console page is first shown: serial "" its screen, "serial0" that port's terminal; null: none
-    using MakeConsole = std::function<QWidget*(ProxmoxSettings* tab, const QString& serial)>;
+    // MakeConsole's which: "" its screen, "serial0" that port's terminal
     ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, MakeConsole makeConsole, QWidget* parent = nullptr);
     QString name() const { return QString::fromStdString(guest_.name); }
-    bool consoleShown() const;
-    QWidget* shownConsole() const; // the console on the shown page, once made
-    void setFullScreen(bool on); // its console alone
 
-signals:
-    void pageChanged();
+protected:
+    void shown() override;
 
 private:
     struct Page {
@@ -53,7 +50,6 @@ private:
         QString key() const;
     };
     void addPage(const QString& id, const QString& title, const char* icon);
-    void addWidgetPage(const QString& title, const char* icon, QWidget* widget);
     Page& page();
     const proxmox::Item* itemOf(const Page& p) const;
     void load();
@@ -124,13 +120,8 @@ private:
     bool working_ = false;
     std::vector<Page> pages_;
     ProxmoxSummary* summary_ = nullptr;
-    QListWidget* rail_;
-    QWidget* railBox_;
-    QStackedWidget* stack_;
     QWidget* consolePage_ = nullptr;
     QWidget* serialPage_ = nullptr; // a VM's with a serial port
     QString serialPort_;
     void addSerialPage();
-    MakeConsole makeConsole_;
-    QLabel* note_;
 };

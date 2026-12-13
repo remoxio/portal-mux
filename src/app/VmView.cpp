@@ -6,7 +6,7 @@
 #include "app/Icons.h"
 #include "app/Look.h"
 #include "app/SshServers.h"
-#include "app/VmSettingsDialog.h"
+#include "app/KvmGuest.h"
 #include "ssh/SshTunnel.h"
 
 #include <QAction>
@@ -187,7 +187,7 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     };
     const Actions& a = actions_;
     rowMenus(tree_, [this] { return selected() != nullptr; },
-             {a.open, a.serial, a.settings, a.snapshots, separator(), a.start, a.pause, separator(), a.shutdown, a.reboot, a.save, separator(),
+             {a.open, separator(), a.start, a.pause, separator(), a.shutdown, a.reboot, a.save, separator(),
               a.forceOff, a.reset},
              {editHost_, removeHost_, separator(), addHost_}, {addHost_});
 
@@ -236,7 +236,7 @@ VmView::Actions VmView::makeActions(QObject* owner, const Target& target)
     };
     Actions a;
     a.open = make("monitor", tr("&Open"), [this](LibvirtVms* host, const Vm& vm) { emit openRequested(host, vm.uuid); });
-    a.open->setToolTip(tr("Its tab: the display, or a power button while it is off"));
+    a.open->setToolTip(tr("Its tab: overview, console, hardware, options, snapshots"));
     a.start = make("play", tr("&Start"), [this](LibvirtVms* host, const Vm& vm) { // Resume while paused, as virt-manager's Run
         act(host, vm, LibvirtVms::allowed(Action::Resume, vm.state) ? Action::Resume : Action::Start);
     });
@@ -249,23 +249,17 @@ VmView::Actions VmView::makeActions(QObject* owner, const Target& target)
     a.save->setToolTip(tr("Saves its memory to disk and stops it; Start continues where it was"));
     a.forceOff = make("power-off", tr("Force &Off"), control(Action::ForceOff));
     a.reset = make("rotate-ccw", tr("R&eset"), control(Action::Reset));
-    a.serial = make("terminal", tr("Serial &Console"), [this](LibvirtVms* host, const Vm& vm) { emit serialRequested(host, vm.uuid); });
-    a.serial->setToolTip(tr("Its serial console in a terminal (a console device in the VM, a getty in the guest)"));
-    a.settings = make("settings", tr("Se&ttings…"), [this](LibvirtVms* host, const Vm& vm) { editSettings(host, vm.uuid); });
-    a.settings->setToolTip(tr("Processors, memory and its CD/DVD"));
-    a.snapshots = make("rotate-ccw-clock", tr("S&napshots…"), [this](LibvirtVms* host, const Vm& vm) { editSnapshots(host, vm.uuid); });
-    a.snapshots->setToolTip(tr("Take one, go back to one, delete them"));
     return a;
 }
 
-VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole::Open openDisplay)
+VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole::Open openDisplay, bool serial)
 {
     auto find = [host, uuid]() -> const Vm* {
         const auto& vms = host->vms();
         const auto it = std::find_if(vms.begin(), vms.end(), [&](const Vm& v) { return v.uuid == uuid; });
         return it == vms.end() ? nullptr : &*it;
     };
-    auto status = [host, find]() -> std::optional<VmConsole::Status> {
+    auto status = [host, find, serial]() -> std::optional<VmConsole::Status> {
         const Vm* vm = find();
         if (!vm) return host->connected() ? std::nullopt : std::optional(VmConsole::Status{.known = false});
         VmConsole::Status s;
@@ -281,7 +275,8 @@ VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole:
         }
         if (!control) s.text = tr("Read-only access to libvirt: it cannot be started from here.");
         s.startable = control && LibvirtVms::allowed(Action::Start, vm->state);
-        if (const auto& d = vm->display)
+        if (serial) s.display = vm->state == State::Running || vm->state == State::Paused ? QStringLiteral("serial") : QString();
+        else if (const auto& d = vm->display)
             s.display = QStringLiteral("%1:%2:%3:%4").arg(QString::fromStdString(d->host)).arg(d->port)
                             .arg(QString::fromStdString(d->option("tlsPort")), QString::fromStdString(d->password));
         return s;
@@ -293,14 +288,28 @@ VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole:
     connect(host, &LibvirtVms::failed, console, [console, uuid](const QString& failed) { // the error itself: this view's dialog
         if (failed.toStdString() == uuid) console->startFailed();
     });
-    const Actions a = makeActions(console, [host, find] { return std::pair<LibvirtVms*, const Vm*>(host, find()); });
-    auto* separator = new QAction(console);
-    separator->setSeparator(true);
-    console->addActions({a.start, a.pause, a.shutdown, a.reboot, a.forceOff, separator, a.settings, a.snapshots});
-    auto update = [this, a, host, find] { updateActions(a, host, find()); };
-    connect(host, &LibvirtVms::changed, console, update);
-    update();
     return console;
+}
+
+KvmGuest* VmView::guestTab(LibvirtVms* host, const std::string& uuid, GuestTab::MakeConsole makeConsole)
+{
+    auto find = [host, uuid]() -> const Vm* {
+        const auto& vms = host->vms();
+        const auto it = std::find_if(vms.begin(), vms.end(), [&](const Vm& v) { return v.uuid == uuid; });
+        return it == vms.end() ? nullptr : &*it;
+    };
+    if (!find()) return nullptr;
+    auto* tab = new KvmGuest(host, uuid, std::move(makeConsole));
+    connect(host, &QObject::destroyed, tab, &QObject::deleteLater); // its host was removed
+    connect(host, &LibvirtVms::changed, tab, [host, find, tab] {
+        if (host->connected() && !find()) tab->deleteLater(); // it was undefined
+    });
+    const Actions a = makeActions(tab, [host, find] { return std::pair<LibvirtVms*, const Vm*>(host, find()); });
+    tab->addActions({a.start, a.pause, a.shutdown, a.reboot, a.save, a.forceOff, a.reset});
+    auto update = [this, a, host, find] { updateActions(a, host, find()); };
+    connect(host, &LibvirtVms::changed, tab, update);
+    update();
+    return tab;
 }
 
 LibvirtVms* VmView::addHost(const QString& name, const std::string& uri)
@@ -587,9 +596,6 @@ void VmView::updateActions(const Actions& a, LibvirtVms* host, const Vm* vm) con
     a.forceOff->setEnabled(allowed(Action::ForceOff));
     a.reset->setEnabled(allowed(Action::Reset));
     a.open->setEnabled(vm);
-    a.serial->setEnabled(control && (s == State::Running || s == State::Paused));
-    a.settings->setEnabled(control);
-    a.snapshots->setEnabled(control);
 }
 
 void VmView::act(LibvirtVms* host, const Vm& vm, Action action)
@@ -607,37 +613,3 @@ void VmView::act(LibvirtVms* host, const Vm& vm, Action action)
     host->control(uuid, action);
 }
 
-void VmView::editSettings(LibvirtVms* host, const std::string& uuid)
-{
-    const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const Vm& v) { return v.uuid == uuid; });
-    if (vm == host->vms().end()) return;
-    const QString name = QString::fromStdString(vm->name);
-    QString error;
-    const std::optional<VmSettings> was = host->settings(uuid, error);
-    if (!was) return (void)QMessageBox::warning(this, tr("Virtual machine"), tr("%1: %2").arg(name, error));
-    VmSettingsDialog dialog(name, *was, [&](const VmSettings& now, VmSettingsDialog::Done done) { done(host->apply(uuid, *was, now)); }, this);
-    if (const QString virtManager = QStandardPaths::findExecutable(QStringLiteral("virt-manager")); !virtManager.isEmpty())
-        dialog.addMore(tr("More in virt-manager…"), [virtManager, uri = host->uri(), uuid] {
-            QProcess::startDetached(virtManager, {QStringLiteral("--connect"), uri, QStringLiteral("--show-domain-editor"), QString::fromStdString(uuid)});
-        });
-    dialog.exec();
-}
-
-void VmView::editSnapshots(LibvirtVms* host, const std::string& uuid)
-{
-    const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const Vm& v) { return v.uuid == uuid; });
-    if (vm == host->vms().end()) return;
-    VmSnapshotsDialog dialog(
-        QString::fromStdString(vm->name),
-        [host, uuid] {
-            const auto& vms = host->vms();
-            const auto it = std::find_if(vms.begin(), vms.end(), [&](const Vm& v) { return v.uuid == uuid; });
-            return it != vms.end() && (it->state == State::Running || it->state == State::Paused);
-        },
-        [host, uuid](auto done) {
-            QString error;
-            done(host->snapshots(uuid, error), error);
-        },
-        [host, uuid](SnapshotOp op, const QString& name, VmSnapshotsDialog::Done done) { host->snapshot(uuid, op, name, std::move(done)); }, this);
-    dialog.exec();
-}

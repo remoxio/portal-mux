@@ -1,4 +1,5 @@
 #include "app/ProxmoxSettings.h"
+#include "app/GuestTab.h"
 #include "app/Icons.h"
 #include "app/PageRail.h"
 #include "app/Prompts.h"
@@ -145,21 +146,14 @@ IpFields ipFields(Window& w, const Props& p, Window::Column v4, Window::Column v
 QString ProxmoxSettings::Slot::key() const { return bus->currentData().toString() + QString::number(number->value()); }
 
 ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, MakeConsole makeConsole, QWidget* parent)
-    : QWidget(parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc"), makeConsole_(std::move(makeConsole))
+    : GuestTab(std::move(makeConsole), parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc")
 {
     const QString name = QString::fromStdString(guest_.name), node = QString::fromStdString(guest_.node);
     setWindowTitle((container_ ? tr("Container %1 (%2) on %3") : tr("Virtual machine %1 (%2) on %3")).arg(guest_.vmid).arg(name, node));
-    rail_ = new QListWidget;
-    stack_ = new QStackedWidget;
     summary_ = new ProxmoxSummary(client, guest_);
     connect(summary_, &ProxmoxSummary::editNotes, this, [this] { editText(QStringLiteral("description")); });
     addWidgetPage(tr("Summary"), "info", summary_);
-    if (!guest_.isTemplate && makeConsole_) {
-        consolePage_ = new QWidget;
-        new QVBoxLayout(consolePage_);
-        consolePage_->layout()->setContentsMargins(0, 0, 0, 0);
-        addWidgetPage(tr("Console"), "terminal", consolePage_);
-    }
+    if (!guest_.isTemplate && makeConsole_) consolePage_ = addConsolePage(tr("Console"), "terminal", {});
     if (container_) {
         addPage(QStringLiteral("resources"), tr("Resources"), "cpu");
         addPage(QStringLiteral("network"), tr("Network"), "network");
@@ -176,33 +170,6 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, Ma
     if (!guest_.isTemplate) addWidgetPage(tr("Snapshots"), "rotate-ccw-clock", new ProxmoxSnapshots(client, guest_));
     addWidgetPage(tr("Firewall"), "brick-wall-fire", new ProxmoxFirewall(client, guest_));
     addWidgetPage(tr("Permissions"), "lock-open", new ProxmoxPermissions(client, guest_));
-    connect(rail_, &QListWidget::currentRowChanged, this, [this](int row) {
-        for (int i = 0; i < stack_->count(); ++i) // only the shown page's width counts: the scroll bar is for it alone
-            stack_->widget(i)->setSizePolicy(i == row ? QSizePolicy::Preferred : QSizePolicy::Ignored, QSizePolicy::Preferred);
-        stack_->setCurrentIndex(row);
-        if (QWidget* page = stack_->currentWidget(); consoleShown() && page->layout()->isEmpty())
-            if (QWidget* console = makeConsole_(this, page == serialPage_ ? serialPort_ : QString())) page->layout()->addWidget(console);
-        emit pageChanged();
-        note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
-        updateButtons();
-    });
-    note_ = new QLabel;
-    note_->setWordWrap(true);
-    auto* right = new QVBoxLayout;
-    auto* scroll = new QScrollArea; // a narrow window scrolls the page rather than growing past the screen
-    scroll->setWidget(stack_);
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    right->addWidget(scroll, 1);
-    right->addWidget(note_);
-    auto* body = new QHBoxLayout;
-    body->setSpacing(12);
-    railBox_ = pageRail(rail_);
-    body->addWidget(railBox_);
-    body->addLayout(right, 1);
-    auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(12, 12, 12, 12);
-    layout->addLayout(body, 1);
     rail_->setCurrentRow(0);
 
     // what the edit windows offer; a login without the right to see them gets none
@@ -237,18 +204,6 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, Ma
     load();
 }
 
-bool ProxmoxSettings::consoleShown() const
-{
-    const QWidget* page = stack_->currentWidget();
-    return page && (page == consolePage_ || page == serialPage_);
-}
-
-QWidget* ProxmoxSettings::shownConsole() const
-{
-    QLayoutItem* item = consoleShown() ? stack_->currentWidget()->layout()->itemAt(0) : nullptr;
-    return item ? item->widget() : nullptr;
-}
-
 void ProxmoxSettings::addSerialPage()
 {
     if (container_ || !consolePage_ || serialPage_) return;
@@ -258,25 +213,15 @@ void ProxmoxSettings::addSerialPage()
             break;
         }
     if (serialPort_.isEmpty()) return;
-    serialPage_ = new QWidget;
-    (new QVBoxLayout(serialPage_))->setContentsMargins(0, 0, 0, 0);
-    serialPage_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    const int at = stack_->indexOf(consolePage_) + 1; // the stack first: the rail's shifted row then shows the same page
-    stack_->insertWidget(at, serialPage_);
-    rail_->insertItem(at, new QListWidgetItem(icons::lucide("square-terminal"), tr("Serial Console")));
+    serialPage_ = addConsolePage(tr("Serial Console"), "square-terminal", serialPort_, stack_->indexOf(consolePage_) + 1);
+    const int at = stack_->indexOf(serialPage_);
     rail_->item(at)->setToolTip(tr("Its %1 as a text terminal, as the web console's xterm.js").arg(serialPort_));
 }
 
-void ProxmoxSettings::setFullScreen(bool on)
+void ProxmoxSettings::shown()
 {
-    railBox_->setVisible(!on);
-    layout()->setContentsMargins(on ? QMargins() : QMargins(12, 12, 12, 12));
-}
-
-void ProxmoxSettings::addWidgetPage(const QString& title, const char* icon, QWidget* widget)
-{
-    new QListWidgetItem(icons::lucide(icon), title, rail_);
-    stack_->addWidget(widget);
+    note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
+    updateButtons();
 }
 
 void ProxmoxSettings::addPage(const QString& id, const QString& title, const char* icon)
