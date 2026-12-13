@@ -3,6 +3,7 @@
 
 #include "app/ConnectionStore.h"
 #include "app/PanelTree.h"
+#include "app/TreeRows.h"
 #include "app/Icons.h"
 #include "app/Look.h"
 #include "app/SshServers.h"
@@ -59,64 +60,14 @@ QString VmView::stateText(State s)
 
 namespace {
 
-// Breeze: positive, neutral, focus, negative; dimmed text
-QColor stateColor(State s, const QPalette& palette)
-{
-    switch (s) {
-    case State::Running: return QColor(0x27, 0xae, 0x60);
-    case State::Paused:
-    case State::Suspended:
-    case State::ShuttingDown: return QColor(0xf6, 0x74, 0x00);
-    case State::Saved: return QColor(0x3d, 0xae, 0xe9);
-    case State::Crashed: return QColor(0xda, 0x44, 0x53);
-    default: return palette.color(QPalette::Disabled, QPalette::Text);
-    }
-}
-
-const char* stateGlyph(State s)
-{
-    switch (s) {
-    case State::Running: return "play";
-    case State::Paused:
-    case State::Suspended: return "pause";
-    case State::ShuttingDown: return "power";
-    case State::Saved: return "save";
-    case State::Crashed: return "triangle-alert";
-    default: return nullptr;
-    }
-}
-
 bool powered(State s) { return s == State::Running || s == State::Paused || s == State::ShuttingDown || s == State::Suspended; }
 
-constexpr int HostRole = Qt::UserRole + 1; // its LibvirtVms; Qt::UserRole: the VM's uuid, empty on a host row
-constexpr int FoldRole = Qt::UserRole + 2; // a host row's uri
+constexpr int HostRole = Qt::UserRole + 3; // its LibvirtVms; Qt::UserRole: the VM's uuid, empty on a host row
+constexpr int FoldRole = Qt::UserRole + 4; // a host row's uri
+constexpr int RowRole = TreeDelegate::RowRole, ColorRole = TreeDelegate::ColorRole;
+const QColor green(0x27, 0xae, 0x60), orange(0xf6, 0x74, 0x00), red(0xda, 0x44, 0x53);
 
-LibvirtVms* hostOf(const QModelIndex& index) { return reinterpret_cast<LibvirtVms*>(index.data(HostRole).value<quintptr>()); }
 LibvirtVms* hostOf(const QTreeWidgetItem* item) { return reinterpret_cast<LibvirtVms*>(item->data(0, HostRole).value<quintptr>()); }
-
-// a VM row as a GuestRow; host rows are panel headers
-class VmDelegate : public PanelDelegate {
-public:
-    using PanelDelegate::PanelDelegate;
-
-protected:
-    std::optional<GuestRow> row(const QModelIndex& index) const override
-    {
-        const std::string uuid = index.data(Qt::UserRole).toString().toStdString();
-        const LibvirtVms* vms = hostOf(index);
-        if (uuid.empty() || !vms) return std::nullopt;
-        const auto vm = std::find_if(vms->vms().begin(), vms->vms().end(), [&](const Vm& v) { return v.uuid == uuid; });
-        if (vm == vms->vms().end()) return std::nullopt;
-        GuestRow row;
-        row.active = powered(vm->state);
-        row.glyph = stateGlyph(vm->state);
-        row.glyphColor = stateColor(vm->state, QApplication::palette());
-        row.name = QString::fromStdString(vm->name);
-        row.detail = VmView::stateText(vm->state);
-        if (const std::deque<float>* cpu = vms->cpu(vm->uuid)) row.cpu.assign(cpu->begin(), cpu->end());
-        return row;
-    }
-};
 
 struct SshLogin {
     QString user, host, keyFile;
@@ -157,15 +108,21 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     tree_ = new QTreeWidget;
     tree_->setHeaderHidden(true);
     tree_->setFrameShape(QFrame::NoFrame);
-    setUpPanels(tree_, new VmDelegate(tree_));
+    setUpPanels(tree_, new TreeDelegate(tree_));
     folding_ = new Folding(tree_, settings_, QStringLiteral("folded/kvm"), FoldRole);
     note_ = new QLabel(tr("Add a KVM host with +: libvirt over SSH (qemu+ssh://)."));
     note_->setWordWrap(true);
     note_->setContentsMargins(10, 6, 10, 6);
     note_->hide();
+    search_ = filterBox([this] { rebuild(); });
+    search_->setToolTip(tr("Shows the VMs whose name contains it, and all of a host whose name does"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    auto* searchRow = new QVBoxLayout;
+    searchRow->setContentsMargins(8, 0, 6, 6);
+    searchRow->addWidget(search_);
+    layout->addLayout(searchRow);
     layout->addWidget(note_);
     layout->addWidget(tree_, 1);
 
@@ -179,7 +136,15 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     addHost_->setToolTip(tr("A libvirt host over SSH"));
     editHost_ = make("pencil", tr("&Edit Host…"), [this] { editHost(selectedHost()); });
     removeHost_ = make("trash", tr("Re&move Host"), [this] { removeHost(selectedHost()); });
-    hideStopped_ = hideStoppedAction(this, settings_, QStringLiteral("hideStopped/kvm"), [this] { rebuild(); });
+    hideStopped_ = new QAction(tr("Hide &Stopped"), this);
+    hideStopped_->setCheckable(true);
+    hideStopped_->setChecked(settings_->value(QStringLiteral("hideStopped/kvm")).toBool());
+    connect(hideStopped_, &QAction::toggled, this, [this](bool on) {
+        settings_->setValue(QStringLiteral("hideStopped/kvm"), on);
+        rebuild();
+    });
+    filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
+    more_ = menuAction("ellipsis", tr("More"), {editHost_, removeHost_}, this);
     auto separator = [this] {
         auto* s = new QAction(this);
         s->setSeparator(true);
@@ -222,7 +187,7 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     rebuild();
 }
 
-QList<QAction*> VmView::titleActions() const { return {addHost_, hideStopped_}; }
+QList<QAction*> VmView::titleActions() const { return {addHost_, filter_, nullptr, more_}; }
 
 VmView::Actions VmView::makeActions(QObject* owner, const Target& target)
 {
@@ -318,7 +283,7 @@ LibvirtVms* VmView::addHost(const QString& name, const std::string& uri)
     hosts_.push_back(host);
     connect(host, &LibvirtVms::changed, this, &VmView::rebuild);
     connect(host, &LibvirtVms::changed, this, &VmView::vmsChanged);
-    connect(host, &LibvirtVms::statsChanged, tree_->viewport(), qOverload<>(&QWidget::update));
+    connect(host, &LibvirtVms::statsChanged, this, &VmView::rebuild); // its CPU graphs
     connect(host, &LibvirtVms::failed, this, [this](const QString&, const QString& name, const QString& text) {
         QMessageBox::warning(this, tr("Virtual machine"), name.isEmpty() ? text : tr("%1: %2").arg(name, text));
     });
@@ -517,9 +482,9 @@ const Vm* VmView::selected() const
 
 static QString hostState(const LibvirtVms* host)
 {
-    if (host->connecting() && !host->connected()) return VmView::tr("connecting…");
-    if (!host->connected()) return VmView::tr("not reachable");
-    if (host->readOnly()) return VmView::tr("read-only");
+    if (host->connecting() && !host->connected()) return VmView::tr("Connecting…");
+    if (!host->connected()) return VmView::tr("Not reachable");
+    if (host->readOnly()) return VmView::tr("Read-only");
     return {};
 }
 
@@ -530,41 +495,78 @@ void VmView::rebuild()
     const std::string keep = current ? current->uuid : std::string();
     LibvirtVms* keepHost = selectedHost();
     tree_->clear();
+    const QString find = search_->text().trimmed();
+    auto hit = [&find](const QString& text) { return !find.isEmpty() && text.contains(find, Qt::CaseInsensitive); };
+    const bool hide = hideStopped_->isChecked();
+    filter_->setIcon(hide ? icons::lucide("funnel", QPalette::Highlight) : icons::lucide("funnel")); // tinted while VMs are hidden
+    filter_->setToolTip(hide ? tr("Filter: the stopped VMs are hidden") : tr("Filter"));
+    const QColor grey = palette().color(QPalette::Disabled, QPalette::Text);
     for (LibvirtVms* host : hosts_) {
-        auto* parent = new QTreeWidgetItem(tree_, {host->name()});
-        parent->setIcon(0, icons::lucide("server"));
-        parent->setData(0, PanelDelegate::HeaderRole, hostState(host));
-        parent->setData(0, PanelDelegate::HeaderColorRole, host->connected() || host->connecting() ? palette().color(QPalette::Disabled, QPalette::Text)
-                                                                                                : QColor(0xda, 0x44, 0x53));
+        auto* parent = new QTreeWidgetItem(tree_, {host->name()}); // drawn by TreeDelegate; the text for type-ahead
+        TreeRow header{TreeRow::Header, "server", host->name()};
+        header.mark = host->connected() ? (host->readOnly() ? orange : green) : host->connecting() ? grey : red;
+        parent->setData(0, RowRole, QVariant::fromValue(header));
         parent->setData(0, HostRole, QVariant::fromValue(quintptr(host)));
         parent->setData(0, FoldRole, host->uri());
         const QString tip = host->uri() + (host->lastError().isEmpty() ? QString() : QLatin1Char('\n') + host->lastError());
         parent->setToolTip(0, tip);
         if (host == keepHost && keep.empty()) tree_->setCurrentItem(parent);
-        const bool hide = hideStopped_->isChecked();
         const bool none = std::none_of(host->vms().begin(), host->vms().end(), [&](const Vm& vm) { return !hide || powered(vm.state); });
-        const QString hint = !host->connected() && !host->connecting() ? tr("Trying again every 5 seconds")
-                             : host->connected() && host->vms().empty() ? tr("No virtual machines")
-                             : host->connected() && none                ? tr("No running virtual machines")
-                                                                        : QString();
+        const QString state = hostState(host);
+        const QString hint = !host->connected() && !host->connecting() ? tr("%1 · Trying again every 5 seconds").arg(state)
+                             : !host->connected()                      ? state
+                             : host->vms().empty()                     ? tr("No virtual machines")
+                             : none && find.isEmpty()                  ? tr("No running virtual machines")
+                             : host->readOnly()                        ? tr("Read-only: listed only")
+                                                                       : QString();
         if (!hint.isEmpty()) {
             auto* item = new QTreeWidgetItem(parent, {hint});
             item->setData(0, HostRole, QVariant::fromValue(quintptr(host)));
+            item->setData(0, ColorRole, host->connected() ? (host->readOnly() ? orange : grey) : host->connecting() ? grey : red);
             item->setToolTip(0, tip);
         }
+        const bool hostHit = hit(host->name());
         for (const Vm& vm : host->vms()) {
+            const QString name = QString::fromStdString(vm.name);
             if (hide && !powered(vm.state)) continue;
-            auto* item = new QTreeWidgetItem(parent, {QString::fromStdString(vm.name)}); // drawn by VmDelegate; the text for type-ahead
+            if (!find.isEmpty() && !hostHit && !hit(name)) continue;
+            auto* item = new QTreeWidgetItem(parent, {name});
             item->setData(0, Qt::UserRole, QString::fromStdString(vm.uuid));
             item->setData(0, HostRole, QVariant::fromValue(quintptr(host)));
-            QString tip = QString::fromStdString(vm.name) + QLatin1Char('\n') + stateText(vm.state);
+            const bool running = vm.state == State::Running;
+            const bool busy = vm.state == State::Paused || vm.state == State::ShuttingDown || vm.state == State::Suspended;
+            TreeRow row{TreeRow::Item, "monitor", name, {}, !powered(vm.state)};
+            switch (vm.state) {
+            case State::Running: row.state = "play"; break;
+            case State::Paused:
+            case State::Suspended: row.state = "pause"; break;
+            case State::ShuttingDown: row.state = "hourglass"; break;
+            case State::Saved: row.state = "moon"; break;
+            case State::ShutOff: row.state = "square"; break;
+            case State::Crashed: row.state = "triangle-alert"; break;
+            case State::Other: row.state = "circle-question-mark"; break;
+            }
+            row.mark = running ? green : busy ? orange : vm.state == State::Crashed || vm.state == State::Other ? red : grey;
+            row.graph = running;
+            if (const std::deque<float>* cpu = host->cpu(vm.uuid); cpu && running) row.cpu.assign(cpu->begin(), cpu->end());
+            item->setData(0, RowRole, QVariant::fromValue(row));
+            QString vmTip = name + QLatin1Char('\n') + stateText(vm.state);
             if (const auto& d = vm.display)
-                tip += QStringLiteral("\n%1://%2:%3").arg(QLatin1String(protocolName(d->protocol)), QString::fromStdString(d->host))
-                           .arg(d->port > 0 ? d->port : d->number("tlsPort"));
-            item->setToolTip(0, tip + QLatin1Char('\n') + tr("The graph: its CPU use over the last 80 seconds"));
+                vmTip += QStringLiteral("\n%1://%2:%3").arg(QLatin1String(protocolName(d->protocol)), QString::fromStdString(d->host))
+                             .arg(d->port > 0 ? d->port : d->number("tlsPort"));
+            if (running) vmTip += QLatin1Char('\n') + tr("The graph: its CPU use over the last 80 seconds");
+            item->setToolTip(0, vmTip);
             if (host == keepHost && vm.uuid == keep) tree_->setCurrentItem(item);
         }
-        folding_->apply(parent);
+        if (!find.isEmpty() && !hostHit && parent->childCount() == 0 && host->connected()) {
+            delete parent;
+            continue;
+        }
+        if (find.isEmpty()) folding_->apply(parent);
+        else { // all open while filtering, the folds kept for after
+            const QSignalBlocker blocker(tree_);
+            parent->setExpanded(true);
+        }
     }
     if (!tree_->currentItem() && tree_->topLevelItemCount()) tree_->setCurrentItem(tree_->topLevelItem(0));
     note_->setVisible(hosts_.empty());
