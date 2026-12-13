@@ -3,13 +3,17 @@
 #include "app/Look.h"
 #include "app/ProxmoxClient.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -17,12 +21,13 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QRegularExpression>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QToolTip>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -302,13 +307,23 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
     disk_ = row("hard-drive", tr("Bootdisk size"), true);
     gap();
     ips_ = row("network", tr("IPs"), false);
-    ipBox_ = new QWidget; // the label for "none", a line with a copy button per address
-    auto* ipLines = new QVBoxLayout(ipBox_);
-    ipLines->setContentsMargins(0, 0, 0, 0);
-    ipLines->setSpacing(0);
+    auto* ipBox = new QWidget; // the text without addresses, the addresses, More
+    auto* ipColumn = new QVBoxLayout(ipBox);
+    ipColumn->setContentsMargins(0, 0, 0, 0);
+    ipColumn->setSpacing(0);
     rows->removeWidget(ips_.value);
-    ipLines->addWidget(ips_.value);
-    rows->addWidget(ipBox_, at - 1, 2);
+    ipColumn->addWidget(ips_.value);
+    ipLines_ = new QWidget;
+    auto* lines = new QVBoxLayout(ipLines_);
+    lines->setContentsMargins(0, 0, 0, 0);
+    lines->setSpacing(0);
+    ipColumn->addWidget(ipLines_);
+    moreIps_ = new QPushButton(tr("More"));
+    moreIps_->setToolTip(tr("Every network interface: name, MAC address, addresses"));
+    moreIps_->hide();
+    connect(moreIps_, &QPushButton::clicked, this, &ProxmoxSummary::showNics);
+    ipColumn->addWidget(moreIps_, 0, Qt::AlignLeft);
+    rows->addWidget(ipBox, at - 1, 2);
     rows->setRowStretch(at, 1);
 
     auto* notesBox = new QGroupBox(tr("Notes"));
@@ -449,21 +464,24 @@ void ProxmoxSummary::showStatus(const QByteArray& json)
     client_->call("GET", ProxmoxClient::guestPath(guest_, container_ ? QStringLiteral("interfaces") : QStringLiteral("agent/network-get-interfaces")), {},
                   [self](const QByteArray& body) {
                       if (!self) return;
-                      self->showAddresses(proxmox::guestAddresses(body), tr("No network information"));
+                      self->showAddresses(proxmox::guestNics(body), tr("No network information"));
                   }, [self, this](const QString&) {
                       if (self) showAddresses({}, container_ ? tr("No network information") : tr("Guest Agent not running"));
                   });
 }
 
-void ProxmoxSummary::showAddresses(const QStringList& ips, const QString& none)
+void ProxmoxSummary::showAddresses(const std::vector<proxmox::GuestNic>& nics, const QString& none)
 {
+    nics_ = nics;
+    moreIps_->setVisible(!nics.empty());
+    const QStringList ips = proxmox::defaultAddresses(nics);
     ips_.value->setText(none);
     ips_.value->setVisible(ips.isEmpty());
     if (ips == shownIps_) return; // the lines kept: a selection or hover in them stays
     shownIps_ = ips;
-    QLayout* lines = ipBox_->layout();
-    while (lines->count() > 1) {
-        QLayoutItem* item = lines->takeAt(1);
+    QLayout* lines = ipLines_->layout();
+    while (lines->count() > 0) {
+        QLayoutItem* item = lines->takeAt(0);
         delete item->widget();
         delete item;
     }
@@ -488,4 +506,38 @@ void ProxmoxSummary::showAddresses(const QStringList& ips, const QString& none)
         layout->addStretch();
         lines->addWidget(line);
     }
+}
+
+void ProxmoxSummary::showNics()
+{
+    auto* dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(tr("Network Information"));
+    auto* list = new QTreeWidget;
+    list->setHeaderLabels({tr("Name"), tr("MAC address"), tr("IP address")});
+    list->setRootIsDecorated(false);
+    list->setSelectionBehavior(QAbstractItemView::SelectItems);
+    for (const proxmox::GuestNic& nic : nics_) {
+        auto* item = new QTreeWidgetItem(list, {nic.name, nic.mac, nic.addresses.join(QLatin1Char('\n'))});
+        item->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+    }
+    list->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    list->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    list->header()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    list->headerItem()->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
+    auto* copy = new QAction(icons::lucide("copy"), tr("&Copy"), list);
+    copy->setShortcut(QKeySequence::Copy);
+    copy->setShortcutContext(Qt::WidgetShortcut);
+    connect(copy, &QAction::triggered, list, [list] {
+        if (const QTreeWidgetItem* item = list->currentItem()) QGuiApplication::clipboard()->setText(item->text(list->currentColumn()));
+    });
+    list->addAction(copy);
+    list->setContextMenuPolicy(Qt::ActionsContextMenu);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    auto* layout = new QVBoxLayout(dialog);
+    layout->addWidget(list);
+    layout->addWidget(buttons);
+    dialog->resize(600, 300);
+    dialog->show();
 }

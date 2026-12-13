@@ -10,6 +10,7 @@ class ProxmoxClient;
 class QComboBox;
 class QGroupBox;
 class QLabel;
+class QPushButton;
 class UsageBar;
 class QTextBrowser;
 class RrdChart;
@@ -36,7 +37,8 @@ private:
     void refresh();
     void loadGraphs();
     void showStatus(const QByteArray& json);
-    void showAddresses(const QStringList& ips, const QString& none = {}); // none: the text when there are none
+    void showAddresses(const std::vector<proxmox::GuestNic>& nics, const QString& none); // none: the text without addresses
+    void showNics(); // the web UI's Network Information
 
     QPointer<ProxmoxClient> client_;
     proxmox::Guest guest_;
@@ -46,7 +48,9 @@ private:
     QGroupBox* statusBox_;
     QWidget* graphs_;
     Row status_, ha_, node_, unprivileged_, cpu_, memory_, host_, swap_, disk_, ips_;
-    QWidget* ipBox_;
+    QWidget* ipLines_; // a line with a copy button per address
+    QPushButton* moreIps_;
+    std::vector<proxmox::GuestNic> nics_;
     QStringList shownIps_;
     QTextBrowser* notes_;
     QComboBox* timeframe_;

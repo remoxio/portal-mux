@@ -640,11 +640,15 @@ static void proxmoxTests()
         assert(rrd.times.size() == 3 && rrd.times[2] == 180);
         assert(rrd.values["cpu"].size() == 3 && rrd.values["cpu"][1] == 0.25 && std::isnan(rrd.values["cpu"][2]));
         assert(rrd.values["mem"].size() == 3 && std::isnan(rrd.values["mem"][0]) && rrd.values["mem"][1] == 1024);
-        const QStringList ips = proxmox::guestAddresses(R"({"data":{"result":[{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1"},{"ip-address":"::1"}]},)"
-                                                        R"({"name":"eth0","ip-addresses":[{"ip-address":"192.168.1.100"},{"ip-address":"fe80::1"},{"ip-address":"2001:db8::5"}]}]}})");
-        assert(ips == QStringList({"192.168.1.100", "2001:db8::5"}));
-        assert(proxmox::guestAddresses(R"({"data":[{"name":"lo","inet":"127.0.0.1/8"},{"name":"eth0","inet":"10.0.0.5/24","inet6":"fe80::2/64"}]})") ==
-               QStringList({"10.0.0.5"}));
+        const auto nics = proxmox::guestNics(R"({"data":{"result":[{"name":"lo","hardware-address":"00:00:00:00:00:00","ip-addresses":[{"ip-address":"127.0.0.1","prefix":8}]},)"
+                                             R"({"name":"eth0","hardware-address":"bc:24:11:00:01:00","ip-addresses":[{"ip-address":"192.168.1.100","prefix":24},)"
+                                             R"({"ip-address":"fe80::1","prefix":64},{"ip-address":"2001:db8::5","prefix":64}]},{"name":"tun0","ip-addresses":[{"ip-address":"10.8.0.1","prefix":24}]}]}})");
+        assert(nics.size() == 3 && nics[0].addresses == QStringList({"127.0.0.1/8"}) && nics[1].mac == "bc:24:11:00:01:00");
+        assert(nics[1].addresses == QStringList({"192.168.1.100/24", "fe80::1/64", "2001:db8::5/64"}));
+        assert(proxmox::defaultAddresses(nics) == QStringList({"192.168.1.100", "fe80::1"})); // the web UI's: two, link-local too, not lo or tun0
+        const auto old = proxmox::guestNics(R"({"data":[{"name":"lo","hwaddr":"00:00:00:00:00:00","inet":"127.0.0.1/8"},)"
+                                            R"({"name":"eth0","hwaddr":"bc:24:11:00:02:00","inet":"10.0.0.5/24","inet6":"fe80::2/64"}]})");
+        assert(old.size() == 2 && old[1].addresses == QStringList({"10.0.0.5/24", "fe80::2/64"}) && proxmox::defaultAddresses(old) == QStringList({"10.0.0.5", "fe80::2"}));
         const auto backups = proxmox::parseBackups(R"({"data":[{"volid":"local:backup/a.vma.zst","ctime":100,"size":5,"format":"vma.zst"},)"
                                                    R"({"volid":"local:backup/b.vma.zst","ctime":200,"protected":1,"notes":"n","verification":{"state":"ok"}}]})");
         assert(backups.size() == 2 && backups[0].volid == "local:backup/b.vma.zst" && backups[0].isProtected && backups[0].notes == "n");

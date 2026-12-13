@@ -681,14 +681,20 @@ class Api(http.server.BaseHTTPRequestHandler):
                 if not g or g["status"] != "running":
                     return self.reply(500, message=f"VM {parts[6]} is not running\n")
                 if parts[7] == "interfaces":
-                    return self.reply(200, [{"name": "lo", "inet": "127.0.0.1/8", "inet6": "::1/128"},
-                                            {"name": "eth0", "hwaddr": "bc:24:11:00:02:00", "inet": "192.168.1.200/24", "inet6": "fe80::be24:11ff:fe00:200/64"}])
+                    def nic(name, mac, *ips):  # as Proxmox VE 9: both forms
+                        return {"name": name, "hwaddr": mac, "hardware-address": mac, "inet": ips[0], "inet6": ips[-1],
+                                "ip-addresses": [{"ip-address": ip.split("/")[0], "prefix": int(ip.split("/")[1]),
+                                                  "ip-address-type": "inet6" if ":" in ip else "inet"} for ip in ips]}
+                    return self.reply(200, [nic("lo", "00:00:00:00:00:00", "127.0.0.1/8", "::1/128"),
+                                            nic("eth0", "bc:24:11:00:02:00", "192.168.1.200/24", "fe80::be24:11ff:fe00:200/64")])
                 if not str(CONFIGS.get(int(parts[6]), {}).get("agent", "0")).startswith("1"):
                     return self.reply(500, message="No QEMU guest agent configured\n")
                 return self.reply(200, {"result": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4", "prefix": 8}]},
                                                    {"name": "Ethernet", "hardware-address": "bc:24:11:00:01:00", "ip-addresses": [
                                                        {"ip-address": "192.168.1.100", "ip-address-type": "ipv4", "prefix": 24},
-                                                       {"ip-address": "fe80::1c2b:3a4d:5e6f:7081", "ip-address-type": "ipv6", "prefix": 64}]}]})
+                                                       {"ip-address": "fe80::1c2b:3a4d:5e6f:7081", "ip-address-type": "ipv6", "prefix": 64}]},
+                                                   {"name": "vEthernet (Default Switch)", "hardware-address": "00:15:5d:01:02:03", "ip-addresses": [
+                                                       {"ip-address": "172.17.0.1", "ip-address-type": "ipv4", "prefix": 20}]}]})
         if len(parts) == 8 and parts[3] == "nodes" and parts[7] in ("config", "pending", "snapshot"):
             with lock:
                 vmid = int(parts[6])

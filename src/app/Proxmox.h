@@ -118,8 +118,13 @@ struct Rrd {
     QHash<QString, std::vector<double>> values;
 };
 Rrd parseRrd(const QByteArray& json);
-// GET …/qemu/{vmid}/agent/network-get-interfaces or …/lxc/{vmid}/interfaces: without loopback and link-local ones
-QStringList guestAddresses(const QByteArray& json);
+// GET …/qemu/{vmid}/agent/network-get-interfaces or …/lxc/{vmid}/interfaces
+struct GuestNic {
+    QString name, mac;
+    QStringList addresses; // with their prefix: "192.168.1.100/24"
+};
+std::vector<GuestNic> guestNics(const QByteArray& json);
+QStringList defaultAddresses(const std::vector<GuestNic>& nics); // as the web UI's summary: the first two of the cards with a MAC address
 // GET …/storage/{storage}/content?content=backup
 struct Backup {
     QString volid, notes, format, verified;

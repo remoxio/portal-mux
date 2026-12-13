@@ -483,21 +483,36 @@ Rrd parseRrd(const QByteArray& json)
     return out;
 }
 
-QStringList guestAddresses(const QByteArray& json)
+std::vector<GuestNic> guestNics(const QByteArray& json)
 {
     QJsonValue d = data(json, nullptr);
     if (d.isObject()) d = d.toObject().value(QLatin1String("result")); // the guest agent's answer
-    QStringList out;
-    auto add = [&out](QString ip) {
-        ip = ip.section(QLatin1Char('/'), 0, 0);
-        if (ip.isEmpty() || ip.startsWith(QLatin1String("127.")) || ip == QLatin1String("::1") || ip.startsWith(QLatin1String("fe80:"), Qt::CaseInsensitive)) return;
-        if (!out.contains(ip)) out << ip;
-    };
+    std::vector<GuestNic> out;
     for (const QJsonValue& v : d.toArray()) {
         const QJsonObject o = v.toObject();
-        for (const QJsonValue& a : o.value(QLatin1String("ip-addresses")).toArray()) add(a.toObject().value(QLatin1String("ip-address")).toString());
-        add(o.value(QLatin1String("inet")).toString()); // a container's
-        add(o.value(QLatin1String("inet6")).toString());
+        GuestNic nic{o.value(QLatin1String("name")).toString(), o.value(QLatin1String("hardware-address")).toString(), {}};
+        if (nic.mac.isEmpty()) nic.mac = o.value(QLatin1String("hwaddr")).toString(); // a container's before Proxmox VE 9
+        const QJsonArray ips = o.value(QLatin1String("ip-addresses")).toArray();
+        for (const QJsonValue& i : ips) {
+            const QJsonObject ip = i.toObject();
+            const QString address = ip.value(QLatin1String("ip-address")).toString(), prefix = ip.value(QLatin1String("prefix")).toVariant().toString();
+            if (!address.isEmpty()) nic.addresses << (prefix.isEmpty() ? address : address + QLatin1Char('/') + prefix);
+        }
+        if (ips.isEmpty())
+            for (const char* key : {"inet", "inet6"})
+                if (const QString a = o.value(QLatin1String(key)).toString(); !a.isEmpty()) nic.addresses << a;
+        out.push_back(std::move(nic));
+    }
+    return out;
+}
+
+QStringList defaultAddresses(const std::vector<GuestNic>& nics)
+{
+    QStringList out;
+    for (const GuestNic& nic : nics) {
+        if (nic.mac.isEmpty() || nic.mac == QLatin1String("00:00:00:00:00:00") || nic.mac == QLatin1String("0:0:0:0:0:0")) continue;
+        for (const QString& a : nic.addresses)
+            if (out.size() < 2) out << a.section(QLatin1Char('/'), 0, 0);
     }
     return out;
 }
