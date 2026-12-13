@@ -38,7 +38,6 @@ public:
 
 signals:
     void openRequested(const QString& key);
-    void settingsRequested(const QString& key);
     void message(const QString& text);
     // tunnel: null for SPICE; the tab takes ownership.
     void consoleReady(const rdc::Connection& connection, const QString& key, QWidget* replace, const QString& address, QObject* tunnel);
@@ -59,7 +58,7 @@ private:
     void rebuild();
     using Target = std::function<std::pair<ProxmoxClient*, std::optional<proxmox::Guest>>()>;
     struct Actions {
-        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *hibernate, *settings, *clone, *toTemplate, *migrate, *destroy;
+        QAction *open, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *hibernate, *clone, *toTemplate, *migrate, *destroy;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one guest's tab
     void updateActions();

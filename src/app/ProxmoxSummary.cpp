@@ -226,7 +226,7 @@ QString duration(long long seconds)
 
 void setBar(QProgressBar* bar, double used, double max)
 {
-    bar->setVisible(max > 0 && used > 0);
+    bar->setVisible(max > 0);
     bar->setValue(max > 0 ? int(std::lround(used / max * 1000)) : 0);
 }
 } // namespace
@@ -402,7 +402,7 @@ void ProxmoxSummary::showStatus(const QByteArray& json)
         setBar(swap_.bar, n("swap"), n("maxswap"));
     }
     disk_.value->setText(n("disk") > 0 ? usage(n("disk"), n("maxdisk")) : proxmox::humanSize((long long)n("maxdisk")));
-    setBar(disk_.bar, n("disk"), n("maxdisk"));
+    setBar(disk_.bar, n("disk"), n("disk") > 0 ? n("maxdisk") : 0); // a VM's use isn't reported: no bar, as the web UI's
 
     if (status != QLatin1String("running")) return ips_.value->setText(QStringLiteral("—"));
     if (!container_ && !o.value(QLatin1String("agent")).toVariant().toBool()) return ips_.value->setText(tr("Guest Agent not configured"));

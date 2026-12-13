@@ -168,11 +168,11 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     });
     download_->setToolTip(tr("The node fetches an ISO image or container template from the web into one of its storages"));
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
-             {a.console, a.settings, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
+             {a.open, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
              {createVm_, createCt_, separator(), upload_, download_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
-        if (selectedGuest()) return actions_.settings->trigger(); // its tab, on Summary; Console connects when its page is opened
+        if (selectedGuest()) return actions_.open->trigger(); // its tab, on Summary; Console connects when its page is opened
         if (ProxmoxClient* c = selectedClient(); c && c->problem() != Problem::None) return fix(c);
         foldLater(tree_, tree_->indexFromItem(item));
     });
@@ -205,11 +205,6 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
         return [this, action](ProxmoxClient* client, const Guest& g) { act(client, g, QLatin1String(action)); };
     };
     Actions a;
-    a.console = make("monitor", tr("&Console"), [this](ProxmoxClient* client, const Guest& g) {
-        emit openRequested(QString::fromStdString(client->server().id + "/" + g.key()));
-    });
-    a.console->setToolTip(tr("Its tab's Console page: a VM's screen over SPICE when its display is SPICE, otherwise over VNC as the web console; "
-                             "a container's terminal; a power button while it is stopped"));
     a.start = make("play", tr("&Start"), control("start"));
     a.shutdown = make("power", tr("Shut &Down"), control("shutdown"));
     a.shutdown->setToolTip(tr("Asks the guest system to shut down"));
@@ -220,10 +215,10 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.resume = make("play", tr("Res&ume"), control("resume"));
     a.hibernate = make("moon", tr("&Hibernate"), control("hibernate"));
     a.hibernate->setToolTip(tr("Saves its memory to disk and stops it; Start resumes it"));
-    a.settings = make("settings", tr("Se&ttings…"), [this](ProxmoxClient* client, const Guest& g) {
-        emit settingsRequested(QString::fromStdString(client->server().id + "/" + g.key()));
+    a.open = make("panel-top-open", tr("&Open"), [this](ProxmoxClient* client, const Guest& g) {
+        emit openRequested(QString::fromStdString(client->server().id + "/" + g.key()));
     });
-    a.settings->setToolTip(tr("Its summary, hardware, options, backups, snapshots and firewall, as the web interface's"));
+    a.open->setToolTip(tr("Its tab, as the web interface's pages: summary, console, hardware, options, backups, snapshots, firewall…"));
     auto report = [this](const QString& text) { emit message(text); };
     a.clone = make("copy", tr("C&lone…"), [this, report](ProxmoxClient* client, const Guest& g) { proxmox::cloneGuest(client, g, this, report); });
     a.toTemplate = make("layout-template", tr("Convert to &Template…"), [this, report](ProxmoxClient* client, const Guest& g) {
@@ -595,7 +590,6 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
 {
     const bool running = g && g->status == "running", stopped = g && g->status == "stopped" && !g->isTemplate;
     const bool vm = g && g->type == "qemu";
-    a.console->setEnabled(g && !g->isTemplate);
     a.start->setEnabled(stopped);
     a.shutdown->setEnabled(running);
     a.reboot->setEnabled(running);
@@ -604,7 +598,7 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.suspend->setEnabled(running);
     a.resume->setEnabled(g && (g->status == "paused" || g->status == "suspended"));
     a.hibernate->setEnabled(vm && running);
-    a.settings->setEnabled(g.has_value());
+    a.open->setEnabled(g.has_value());
     a.clone->setEnabled(g.has_value());
     a.toTemplate->setEnabled(stopped);
     const ProxmoxClient* c = selectedClient();

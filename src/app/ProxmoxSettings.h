@@ -30,7 +30,6 @@ public:
     using MakeConsole = std::function<QWidget*(ProxmoxSettings* tab, const QString& serial)>;
     ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, MakeConsole makeConsole, QWidget* parent = nullptr);
     QString name() const { return QString::fromStdString(guest_.name); }
-    void showConsole();
     bool consoleShown() const;
     QWidget* shownConsole() const; // the console on the shown page, once made
     void setFullScreen(bool on); // its console alone

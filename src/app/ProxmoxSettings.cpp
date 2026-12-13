@@ -237,11 +237,6 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, Ma
     load();
 }
 
-void ProxmoxSettings::showConsole()
-{
-    if (consolePage_) rail_->setCurrentRow(stack_->indexOf(consolePage_));
-}
-
 bool ProxmoxSettings::consoleShown() const
 {
     const QWidget* page = stack_->currentWidget();

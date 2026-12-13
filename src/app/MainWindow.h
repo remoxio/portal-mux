@@ -119,8 +119,6 @@ private:
     QWidget* tabOf(QWidget* widget) const; // the tab page it is in, if any
     QLabel* typeAllCell_ = nullptr;
     void openVmSerial(LibvirtVms* host, const std::string& uuid, QWidget* replace = nullptr);
-    void showProxmoxConsole(const QString& key);
-    void showProxmoxSettings(const QString& key);
     ProxmoxSettings* proxmoxTab(const QString& key); // its guest's tab, shown; made if not open
     void showSessionState(QWidget* page, const QString& name, rdc::SessionState state);
     void updateNumLockCell();

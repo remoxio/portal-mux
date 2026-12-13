@@ -826,8 +826,7 @@ MainWindow::MainWindow(QWidget* parent)
     addView("kvm", icons::lucide("monitor-cog"), tr("KVM Manager"), vmView, vmView->titleActions(), tr("Show &KVM Manager"));
 #endif
     proxmox_ = new ProxmoxView(settings_, configDir_);
-    connect(proxmox_, &ProxmoxView::openRequested, this, &MainWindow::showProxmoxConsole);
-    connect(proxmox_, &ProxmoxView::settingsRequested, this, &MainWindow::showProxmoxSettings);
+    connect(proxmox_, &ProxmoxView::openRequested, this, [this](const QString& key) { proxmoxTab(key); });
     connect(proxmox_, &ProxmoxView::consoleReady, this, &MainWindow::openProxmoxConsole);
     connect(proxmox_, &ProxmoxView::terminalReady, this, &MainWindow::openProxmoxTerminal);
     connect(proxmox_, &ProxmoxView::message, this, [this](const QString& text) { status_->showMessage(text, 8000); });
@@ -2718,13 +2717,6 @@ void MainWindow::addVmTab(VmConsole* console)
     if (!console->display()) console->setFocus();
     updateSessionActions();
 }
-
-void MainWindow::showProxmoxConsole(const QString& key)
-{
-    if (ProxmoxSettings* tab = proxmoxTab(key)) tab->showConsole();
-}
-
-void MainWindow::showProxmoxSettings(const QString& key) { proxmoxTab(key); }
 
 ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
 {
