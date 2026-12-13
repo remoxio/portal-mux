@@ -21,6 +21,7 @@
 #include "app/Keymap.h"
 #ifdef PORTAL_MUX_LIBVIRT
 #include "app/KvmGuest.h"
+#include "app/KvmHost.h"
 #include "app/LibvirtVms.h"
 #include "app/VmView.h"
 #endif
@@ -829,6 +830,7 @@ MainWindow::MainWindow(QWidget* parent)
     auto* vmView = kvm_ = new VmView(settings_);
     connect(vmView, &VmView::vmsChanged, this, &MainWindow::updateStatusInfo);
     connect(vmView, &VmView::openRequested, this, &MainWindow::openVmConsole);
+    connect(vmView, &VmView::hostRequested, this, &MainWindow::openKvmHost);
     connect(vmView, &VmView::message, this, [this](const QString& text) { status_->showMessage(text, 5000); });
     addView("kvm", icons::lucide("monitor-cog"), tr("KVM Manager"), vmView, vmView->titleActions(), tr("Show &KVM Manager"));
 #endif
@@ -2656,6 +2658,29 @@ void MainWindow::openVmConsole(LibvirtVms* host, const std::string& uuid)
 #else
     (void)host;
     (void)uuid;
+#endif
+}
+
+void MainWindow::openKvmHost(LibvirtVms* host)
+{
+#ifdef PORTAL_MUX_LIBVIRT
+    const QString name = QStringLiteral("kvmhost:") + host->uri();
+    if (auto* tab = findChild<KvmHost*>(name)) {
+        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
+            window->raise();
+            window->activateWindow();
+        } else {
+            tabs_->setCurrentIndex(tabs_->indexOf(tab));
+        }
+        return;
+    }
+    auto* tab = new KvmHost(host);
+    tab->setObjectName(name);
+    tab->setProperty("protocol", QStringLiteral("KVM"));
+    connect(host, &QObject::destroyed, tab, &QObject::deleteLater);
+    addSessionTab(tab, tab->name(), host->uri());
+#else
+    (void)host;
 #endif
 }
 

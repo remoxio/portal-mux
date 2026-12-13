@@ -67,8 +67,13 @@ public:
     struct Host {
         int cpus = 0;
         long long memoryKiB = 0;
-        QString hostname, model;
+        QString hostname, model, hypervisor, libvirt; // hypervisor: "QEMU 10.1.0"
     };
+    struct Usage {
+        unsigned long long busy = 0, total = 0; // ns of all its CPUs
+        long long memoryKiB = 0, usedKiB = -1;  // used: without buffers and cache
+    };
+    std::optional<Usage> usage() const;
     Host host() const;
     struct Volume {
         QString name, path, format;
@@ -86,6 +91,18 @@ public:
     QString deleteVolume(const QString& path);
     QString resizeLiveDisk(const std::string& uuid, const QString& target, long long bytes);
     QStringList networks() const; // its virtual networks
+    struct Network {
+        QString name, mode, device, bridge, ip, dhcp, domain; // mode: nat, route, open, bridge…, "" isolated
+        bool active = false, autostart = false, persistent = true;
+    };
+    std::vector<Network> networkList() const;
+    enum class ObjectOp { Start, Stop, Delete, DeleteWithStorage, Autostart, NoAutostart };
+    QString network(const QString& name, ObjectOp op);
+    QString pool(const QString& name, ObjectOp op); // DeleteWithStorage: its directory too, when empty
+    QString networkXml(const QString& name, QString& error) const;
+    QString poolXml(const QString& name, QString& error) const;
+    QString defineNetwork(const QString& xml, bool start); // started and autostarted, as virt-manager does
+    QString definePool(const QString& xml, bool start);    // built (its directory made) first
     QStringList bridges() const;  // the host's bridges; none if libvirt can't tell
     struct HostDevice {
         QString type;  // "usb", "pci"

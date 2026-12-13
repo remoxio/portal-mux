@@ -35,6 +35,7 @@ public:
 
 signals:
     void openRequested(LibvirtVms* host, const std::string& uuid);
+    void hostRequested(LibvirtVms* host); // its tab: Summary, Virtual Networks, Storage
     void message(const QString& text);
     void vmsChanged();
 
@@ -66,5 +67,5 @@ private:
     Folding* folding_;
     Actions actions_; // the selected row's
     QLineEdit* search_;
-    QAction *addHost_, *editHost_, *removeHost_, *newVm_, *hideStopped_, *filter_, *more_;
+    QAction *addHost_, *editHost_, *removeHost_, *newVm_, *openHost_, *hideStopped_, *filter_, *more_;
 };

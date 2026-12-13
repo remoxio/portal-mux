@@ -4,6 +4,7 @@
 #include "app/LibvirtConsole.h"
 
 #include <QCoreApplication>
+#include <QHostAddress>
 #include <QDir>
 #include <QDomDocument>
 #include <QFileInfo>
@@ -18,6 +19,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <bit>
 #include <utility>
 
 using rdc::Connection;
@@ -277,6 +279,8 @@ bool LibvirtVms::allowed(Action action, State state)
     return false;
 }
 
+using Qt::StringLiterals::operator""_s;
+
 namespace {
 
 QString libvirtError() { return QString::fromUtf8(virGetLastErrorMessage()); }
@@ -414,7 +418,173 @@ LibvirtVms::Host LibvirtVms::host() const
     h.memoryKiB = (long long)node.memory;
     h.model = QString::fromUtf8(node.model);
     h.hostname = taken(virConnectGetHostname(worker_->conn));
+    auto version = [](unsigned long v) { return u"%1.%2.%3"_s.arg(v / 1000000).arg(v / 1000 % 1000).arg(v % 1000); };
+    unsigned long v = 0;
+    if (const char* type = virConnectGetType(worker_->conn)) h.hypervisor = QString::fromUtf8(type);
+    if (virConnectGetVersion(worker_->conn, &v) == 0 && v) h.hypervisor += u' ' + version(v);
+    if (virConnectGetLibVersion(worker_->conn, &v) == 0) h.libvirt = version(v);
     return h;
+}
+
+std::optional<LibvirtVms::Usage> LibvirtVms::usage() const
+{
+    if (!connected()) return std::nullopt;
+    Usage u;
+    int n = 0;
+    if (virNodeGetCPUStats(worker_->conn, VIR_NODE_CPU_STATS_ALL_CPUS, nullptr, &n, 0) == 0 && n > 0) {
+        std::vector<virNodeCPUStats> stats(static_cast<size_t>(n));
+        if (virNodeGetCPUStats(worker_->conn, VIR_NODE_CPU_STATS_ALL_CPUS, stats.data(), &n, 0) == 0)
+            for (int i = 0; i < n; ++i) {
+                const QLatin1String field(stats[size_t(i)].field);
+                u.total += stats[size_t(i)].value;
+                if (field != QLatin1String(VIR_NODE_CPU_STATS_IDLE) && field != QLatin1String(VIR_NODE_CPU_STATS_IOWAIT)) u.busy += stats[size_t(i)].value;
+            }
+    }
+    n = 0;
+    if (virNodeGetMemoryStats(worker_->conn, VIR_NODE_MEMORY_STATS_ALL_CELLS, nullptr, &n, 0) == 0 && n > 0) {
+        std::vector<virNodeMemoryStats> stats(static_cast<size_t>(n));
+        if (virNodeGetMemoryStats(worker_->conn, VIR_NODE_MEMORY_STATS_ALL_CELLS, stats.data(), &n, 0) == 0) {
+            long long free = 0;
+            for (int i = 0; i < n; ++i) {
+                const QLatin1String field(stats[size_t(i)].field);
+                if (field == QLatin1String(VIR_NODE_MEMORY_STATS_TOTAL)) u.memoryKiB = (long long)stats[size_t(i)].value;
+                else free += (long long)stats[size_t(i)].value; // free, buffers, cached
+            }
+            if (u.memoryKiB > 0) u.usedKiB = std::max(0LL, u.memoryKiB - free);
+        }
+    }
+    if (u.total == 0 && u.memoryKiB == 0) return std::nullopt;
+    return u;
+}
+
+std::vector<LibvirtVms::Network> LibvirtVms::networkList() const
+{
+    std::vector<Network> out;
+    virNetworkPtr* list = nullptr;
+    const int n = connected() ? virConnectListAllNetworks(worker_->conn, &list, 0) : -1;
+    for (int i = 0; i < n; ++i) {
+        Network net;
+        net.name = QString::fromUtf8(virNetworkGetName(list[i]));
+        net.active = virNetworkIsActive(list[i]) == 1;
+        net.persistent = virNetworkIsPersistent(list[i]) == 1;
+        int autostart = 0;
+        virNetworkGetAutostart(list[i], &autostart);
+        net.autostart = autostart;
+        QDomDocument doc;
+        const QDomElement root = parsed(doc, taken(virNetworkGetXMLDesc(list[i], 0)));
+        const QDomElement forward = root.firstChildElement(u"forward"_s);
+        net.mode = forward.isNull() ? QString() : forward.attribute(u"mode"_s, u"nat"_s);
+        net.device = forward.attribute(u"dev"_s);
+        net.bridge = root.firstChildElement(u"bridge"_s).attribute(u"name"_s);
+        net.domain = root.firstChildElement(u"domain"_s).attribute(u"name"_s);
+        QStringList ips, ranges;
+        for (QDomElement ip = root.firstChildElement(u"ip"_s); !ip.isNull(); ip = ip.nextSiblingElement(u"ip"_s)) {
+            QString prefix = ip.attribute(u"prefix"_s);
+            if (prefix.isEmpty() && ip.hasAttribute(u"netmask"_s)) {
+                const quint32 mask = QHostAddress(ip.attribute(u"netmask"_s)).toIPv4Address();
+                prefix = QString::number(std::popcount(mask));
+            }
+            ips << (prefix.isEmpty() ? ip.attribute(u"address"_s) : ip.attribute(u"address"_s) + u'/' + prefix);
+            for (QDomElement r = ip.firstChildElement(u"dhcp"_s).firstChildElement(u"range"_s); !r.isNull(); r = r.nextSiblingElement(u"range"_s))
+                ranges << u"%1 – %2"_s.arg(r.attribute(u"start"_s), r.attribute(u"end"_s));
+        }
+        net.ip = ips.join(u", "_s);
+        net.dhcp = ranges.join(u", "_s);
+        out.push_back(std::move(net));
+        virNetworkFree(list[i]);
+    }
+    std::free(list);
+    std::sort(out.begin(), out.end(), [](const Network& a, const Network& b) { return a.name.compare(b.name, Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
+QString LibvirtVms::network(const QString& name, ObjectOp op)
+{
+    virNetworkPtr net = connected() ? virNetworkLookupByName(worker_->conn, name.toUtf8().constData()) : nullptr;
+    if (!net) return connected() ? libvirtError() : gone();
+    int rc = 0;
+    switch (op) {
+    case ObjectOp::Start: rc = virNetworkCreate(net); break;
+    case ObjectOp::Stop: rc = virNetworkDestroy(net); break;
+    case ObjectOp::Delete:
+    case ObjectOp::DeleteWithStorage:
+        if (virNetworkIsActive(net) == 1) rc = virNetworkDestroy(net);
+        if (rc == 0 && virNetworkIsPersistent(net) == 1) rc = virNetworkUndefine(net);
+        break;
+    case ObjectOp::Autostart:
+    case ObjectOp::NoAutostart: rc = virNetworkSetAutostart(net, op == ObjectOp::Autostart); break;
+    }
+    const QString error = rc < 0 ? libvirtError() : QString();
+    virNetworkFree(net);
+    return error;
+}
+
+QString LibvirtVms::pool(const QString& name, ObjectOp op)
+{
+    virStoragePoolPtr p = connected() ? virStoragePoolLookupByName(worker_->conn, name.toUtf8().constData()) : nullptr;
+    if (!p) return connected() ? libvirtError() : gone();
+    int rc = 0;
+    switch (op) {
+    case ObjectOp::Start: rc = virStoragePoolCreate(p, 0); break;
+    case ObjectOp::Stop: rc = virStoragePoolDestroy(p); break;
+    case ObjectOp::Delete:
+    case ObjectOp::DeleteWithStorage:
+        if (virStoragePoolIsActive(p) == 1) rc = virStoragePoolDestroy(p);
+        if (rc == 0 && op == ObjectOp::DeleteWithStorage) rc = virStoragePoolDelete(p, VIR_STORAGE_POOL_DELETE_NORMAL);
+        if (rc == 0 && virStoragePoolIsPersistent(p) == 1) rc = virStoragePoolUndefine(p);
+        break;
+    case ObjectOp::Autostart:
+    case ObjectOp::NoAutostart: rc = virStoragePoolSetAutostart(p, op == ObjectOp::Autostart); break;
+    }
+    const QString error = rc < 0 ? libvirtError() : QString();
+    virStoragePoolFree(p);
+    return error;
+}
+
+QString LibvirtVms::networkXml(const QString& name, QString& error) const
+{
+    virNetworkPtr net = connected() ? virNetworkLookupByName(worker_->conn, name.toUtf8().constData()) : nullptr;
+    if (!net) return error = connected() ? libvirtError() : gone(), QString();
+    QString xml = taken(virNetworkGetXMLDesc(net, VIR_NETWORK_XML_INACTIVE));
+    if (xml.isEmpty()) xml = taken(virNetworkGetXMLDesc(net, 0)); // a driver without the flag
+    if (xml.isEmpty()) error = libvirtError();
+    virNetworkFree(net);
+    return xml;
+}
+
+QString LibvirtVms::poolXml(const QString& name, QString& error) const
+{
+    virStoragePoolPtr p = connected() ? virStoragePoolLookupByName(worker_->conn, name.toUtf8().constData()) : nullptr;
+    if (!p) return error = connected() ? libvirtError() : gone(), QString();
+    QString xml = taken(virStoragePoolGetXMLDesc(p, VIR_STORAGE_XML_INACTIVE));
+    if (xml.isEmpty()) xml = taken(virStoragePoolGetXMLDesc(p, 0));
+    if (xml.isEmpty()) error = libvirtError();
+    virStoragePoolFree(p);
+    return xml;
+}
+
+QString LibvirtVms::defineNetwork(const QString& xml, bool start)
+{
+    if (!connected()) return gone();
+    virNetworkPtr net = virNetworkDefineXML(worker_->conn, xml.toUtf8().constData());
+    if (!net) return libvirtError();
+    QString error;
+    if (start && virNetworkIsActive(net) != 1 && (virNetworkCreate(net) < 0 || virNetworkSetAutostart(net, 1) < 0)) error = libvirtError();
+    virNetworkFree(net);
+    return error;
+}
+
+QString LibvirtVms::definePool(const QString& xml, bool start)
+{
+    if (!connected()) return gone();
+    virStoragePoolPtr p = virStoragePoolDefineXML(worker_->conn, xml.toUtf8().constData(), 0);
+    if (!p) return libvirtError();
+    QString error;
+    if (start && virStoragePoolIsActive(p) != 1 &&
+        (virStoragePoolBuild(p, 0) < 0 || virStoragePoolCreate(p, 0) < 0 || virStoragePoolSetAutostart(p, 1) < 0))
+        error = libvirtError();
+    virStoragePoolFree(p);
+    return error;
 }
 
 std::vector<LibvirtVms::Pool> LibvirtVms::pools() const

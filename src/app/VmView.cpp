@@ -142,6 +142,10 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
         if (LibvirtVms* host = selectedHost()) kvm::newVm(host, this, [this, host](const std::string& uuid) { openWhenListed(host, uuid); });
     });
     newVm_->setToolTip(tr("A new virtual machine on this host, as virt-manager's wizard"));
+    openHost_ = make("server", tr("&Open"), [this] {
+        if (LibvirtVms* host = selectedHost()) emit hostRequested(host);
+    });
+    openHost_->setToolTip(tr("The host's tab: its summary, virtual networks and storage"));
     hideStopped_ = new QAction(tr("Hide &Stopped"), this);
     hideStopped_->setCheckable(true);
     hideStopped_->setChecked(settings_->value(QStringLiteral("hideStopped/kvm")).toBool());
@@ -150,7 +154,7 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
         rebuild();
     });
     filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
-    more_ = menuAction("ellipsis", tr("More"), {newVm_, nullptr, editHost_, removeHost_}, this);
+    more_ = menuAction("ellipsis", tr("More"), {openHost_, newVm_, nullptr, editHost_, removeHost_}, this);
     auto separator = [this] {
         auto* s = new QAction(this);
         s->setSeparator(true);
@@ -160,7 +164,7 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     rowMenus(tree_, [this] { return selected() != nullptr; },
              {a.open, separator(), a.start, a.pause, separator(), a.shutdown, a.reboot, a.save, separator(),
               a.forceOff, a.reset, separator(), a.clone, a.remove},
-             {newVm_, separator(), editHost_, removeHost_, separator(), addHost_}, {addHost_});
+             {openHost_, newVm_, separator(), editHost_, removeHost_, separator(), addHost_}, {addHost_});
 
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (!item->data(0, Qt::UserRole).toString().isEmpty()) actions_.open->trigger();
@@ -590,6 +594,7 @@ void VmView::updateActions()
     updateActions(actions_, host, vm);
     const bool remoteRow = host && host->remote() && !vm;
     newVm_->setEnabled(host && host->connected() && !host->readOnly());
+    openHost_->setEnabled(host && host->connected());
     editHost_->setEnabled(remoteRow);
     removeHost_->setEnabled(remoteRow);
 }

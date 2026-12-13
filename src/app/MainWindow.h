@@ -110,6 +110,7 @@ private:
     TerminalView* createTerminal(const rdc::Connection& connection, const QString& address, const QString& protocol = {});
     TerminalView* addTerminalTab(const rdc::Connection& connection, const QString& address, int at, const QString& protocol = {}); // not started
     void openVmConsole(LibvirtVms* host, const std::string& uuid);
+    void openKvmHost(LibvirtVms* host);
     void addVmTab(VmConsole* console); // named by its windowTitle()
     void addFilePanel(TerminalView* terminal, const rdc::Connection& c, bool shown); // SFTP beside an SSH terminal, local files beside a local one
     void copyKeyToServer();
