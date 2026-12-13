@@ -649,6 +649,12 @@ static void proxmoxTests()
     assert(proxmox::newDisk(storages[0], 8, {}) == "local:8,format=qcow2" && proxmox::newDisk(storages[1], 8, {}) == "zfs:8");
     assert(proxmox::newDisk(storages[1], 4, "/srv") == "zfs:4,mp=/srv");
     assert(proxmox::bridgeNames(R"({"data":[{"iface":"vmbr1"},{"iface":"vmbr0"}]})") == QStringList({"vmbr0", "vmbr1"}));
+    const auto usb = proxmox::usbDevices(R"({"data":[{"class":9,"vendid":"1d6b","prodid":"0002","product":"xHCI Host Controller"},
+        {"class":0,"vendid":"0d8c","prodid":"0014","manufacturer":"C-Media","product":"USB Audio"},{"class":0,"vendid":"0d8c","prodid":"0014"},
+        {"class":224,"vendid":"8087","prodid":"0029"}]})");
+    assert(usb.size() == 2 && usb[0].id == "0d8c:0014" && usb[0].text == "C-Media USB Audio (0d8c:0014)" && usb[1].text == "8087:0029");
+    const auto pci = proxmox::pciDevices(R"({"data":[{"id":"0000:02:00.0","device_name":"I226-V"},{"id":"0000:01:00.0"}]})");
+    assert(pci.size() == 2 && pci[0].text == "0000:01:00.0" && pci[1].text == "0000:02:00.0  I226-V");
     const auto ctRows = proxmox::pageRows(proxmox::configRows(R"({"data":[{"key":"rootfs","value":"local:8"},{"key":"mp0","value":"local:1,mp=/a"},
         {"key":"hostname","value":"c"},{"key":"swap","value":512},{"key":"memory","value":1024}]})", nullptr), true, false);
     assert(ctRows.size() == 4 && ctRows[0].key == "memory" && ctRows[1].key == "swap" && ctRows[2].key == "rootfs" && proxmox::isDisk(ctRows[3]));

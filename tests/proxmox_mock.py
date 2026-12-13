@@ -66,8 +66,9 @@ PENDING_DELETE = {}  # vmid: {key}
 COLD = {"sockets", "cores", "memory", "boot", "cpu", "bios", "machine", "vga", "scsihw"}  # wait for a running VM's next start, as without hotplug
 DRIVE = re.compile(r"(ide|sata|scsi|virtio|mp)\d+|rootfs|efidisk0|tpmstate0")
 KEY = re.compile(r"(name|hostname|description|onboot|startup|ostype|boot|tablet|hotplug|acpi|kvm|freeze|localtime|agent|protection|tags|"
-                 r"memory|balloon|swap|sockets|cores|cpu|cpulimit|cpuunits|numa|bios|vga|machine|scsihw|console|tty|cmode|features|"
-                 r"(ide|sata|scsi|virtio|net|usb|serial|unused|mp)\d+|rootfs|efidisk0|tpmstate0)")
+                 r"memory|balloon|shares|swap|sockets|cores|cpu|vcpus|cpulimit|cpuunits|numa|affinity|bios|vga|machine|scsihw|console|tty|cmode|"
+                 r"features|arch|spice_enhancements|vmstatestorage|audio0|rng0|(ide|sata|scsi|virtio|net|usb|hostpci|serial|unused|mp)\d+|rootfs|"
+                 r"efidisk0|tpmstate0)")
 BRIDGES = ["vmbr0", "vmbr1"]
 STORAGES = [dict(storage="local", type="dir", content="iso,vztmpl,images", avail=80 << 30), dict(storage="local-lvm", type="lvmthin", content="images,rootdir", avail=200 << 30)]
 SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
@@ -250,6 +251,12 @@ class Api(http.server.BaseHTTPRequestHandler):
             if content == "iso":
                 return self.reply(200, [{"storage": name, "content": "iso", "enabled": 1, "active": 1} for name in ISOS])
             return self.reply(200, [dict(s, enabled=1, active=1) for s in STORAGES if content in s["content"].split(",")])
+        if len(parts) == 7 and parts[3] == "nodes" and parts[5:] == ["hardware", "usb"]:
+            return self.reply(200, [dict(busnum=1, devnum=1, **{"class": 9}, vendid="1d6b", prodid="0002", product="xHCI Host Controller"),
+                                    dict(busnum=1, devnum=2, **{"class": 0}, vendid="046d", prodid="c52b", manufacturer="Logitech", product="USB Receiver")])
+        if len(parts) == 7 and parts[3] == "nodes" and parts[5:] == ["hardware", "pci"]:
+            return self.reply(200, [{"id": "0000:01:00.0", "class": "0x030000", "device_name": "GA102 [GeForce RTX 3080]", "vendor_name": "NVIDIA", "iommugroup": 14},
+                                    {"id": "0000:01:00.1", "class": "0x040300", "device_name": "GA102 High Definition Audio", "vendor_name": "NVIDIA", "iommugroup": 14}])
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "network":
             return self.reply(200, [{"iface": b, "type": "bridge", "active": 1} for b in BRIDGES])
         if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":

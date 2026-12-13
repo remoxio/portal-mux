@@ -99,5 +99,10 @@ struct Storage {
 };
 std::vector<Storage> parseStorages(const QByteArray& json);                                        // GET /nodes/{node}/storage
 QString newDisk(const Storage& storage, int gib, const QString& mountPath); // a VM's disk, or a container's mount point
+struct HostDevice {
+    QString id, text;
+};
+std::vector<HostDevice> usbDevices(const QByteArray& json); // GET /nodes/{node}/hardware/usb: vendor:product, no hubs
+std::vector<HostDevice> pciDevices(const QByteArray& json); // GET /nodes/{node}/hardware/pci
 
 } // namespace proxmox

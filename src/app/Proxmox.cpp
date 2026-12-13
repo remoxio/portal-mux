@@ -452,4 +452,29 @@ QString newDisk(const Storage& storage, int gib, const QString& mountPath)
     return value;
 }
 
+std::vector<HostDevice> usbDevices(const QByteArray& json)
+{
+    std::vector<HostDevice> out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString id = text(o.value(QLatin1String("vendid"))) + QLatin1Char(':') + text(o.value(QLatin1String("prodid")));
+        if (o.value(QLatin1String("class")).toInt() == 9 || std::any_of(out.begin(), out.end(), [&](const HostDevice& d) { return d.id == id; })) continue;
+        const QString name = (text(o.value(QLatin1String("manufacturer"))) + QLatin1Char(' ') + text(o.value(QLatin1String("product")))).trimmed();
+        out.push_back({id, name.isEmpty() ? id : QStringLiteral("%1 (%2)").arg(name, id)});
+    }
+    return out;
+}
+
+std::vector<HostDevice> pciDevices(const QByteArray& json)
+{
+    std::vector<HostDevice> out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString id = o.value(QLatin1String("id")).toString(), name = o.value(QLatin1String("device_name")).toString();
+        out.push_back({id, name.isEmpty() ? id : QStringLiteral("%1  %2").arg(id, name)});
+    }
+    std::sort(out.begin(), out.end(), [](const HostDevice& a, const HostDevice& b) { return a.id < b.id; });
+    return out;
+}
+
 } // namespace proxmox
