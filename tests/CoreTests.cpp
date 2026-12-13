@@ -555,52 +555,9 @@ static void proxmoxTests()
     assert(proxmox::usesSpice(R"({"data":{"status":"running","spice":1}})") && proxmox::usesSpice(R"({"data":{"spice":true}})"));
     assert(!proxmox::usesSpice(R"({"data":{"status":"running"}})") && !proxmox::usesSpice("x"));
 
-    const proxmox::Node node{"pve1", true, 0, 8, 0, 32ll << 30, 0};
-    const QByteArray vm = R"({"data":{"sockets":2,"cores":2,"memory":"4096","digest":"abc","scsi0":"local-lvm:vm-101-disk-0,size=32G",
-        "sata1":"none,media=cdrom","ide2":"local:iso/debian-12.iso,media=cdrom","boot":"order=scsi0;ide2;net0","net0":"virtio=AA:BB,bridge=vmbr0"}})";
-    auto s = proxmox::guestSettings(vm, false, node, &error);
-    assert(s && s->cpus == 4 && s->memoryMiB == 4096 && s->maxCpus == 8 && s->maxMemoryMiB == 32768 && !s->cpusFixed);
-    assert(s->hasCd && s->iso == "local:iso/debian-12.iso" && !s->cdFirst); // ide2 before sata1
-    VmSettings now = *s;
-    assert(proxmox::settingsChange(vm, *s, now).isEmpty());
-    now.cpus = 5; // 2 sockets don't divide it: one socket
-    now.memoryMiB = 2048;
-    now.iso.clear();
-    now.cdFirst = true;
-    QUrlQuery change = proxmox::settingsChange(vm, *s, now);
-    assert(change.queryItemValue("sockets") == "1" && change.queryItemValue("cores") == "5" && change.queryItemValue("memory") == "2048");
-    assert(change.queryItemValue("ide2", QUrl::FullyDecoded) == "none,media=cdrom" && change.queryItemValue("digest") == "abc");
-    assert(change.queryItemValue("boot", QUrl::FullyDecoded) == "order=ide2;scsi0;net0");
-    now = *s;
-    now.cpus = 8; // divides: the sockets stay
-    change = proxmox::settingsChange(vm, *s, now);
-    assert(!change.hasQueryItem("sockets") && change.queryItemValue("cores") == "4");
-    const QByteArray legacy = R"({"data":{"cores":1,"memory":"current=1024","vcpus":1,"ide2":"cdrom,media=cdrom","boot":"cdn"}})";
-    s = proxmox::guestSettings(legacy, false, node, &error);
-    assert(s && s->cpus == 1 && s->memoryMiB == 1024 && s->cpusFixed && s->iso == "cdrom" && !s->cdFirst);
-    now = *s;
-    now.cdFirst = true;
-    assert(proxmox::settingsChange(legacy, *s, now).queryItemValue("boot", QUrl::FullyDecoded) == "legacy=dcn");
-    s = proxmox::guestSettings(R"({"data":{"memory":512,"boot":"legacy=dcn","ide0":"local:iso/a.iso,media=cdrom"}})", false, node, &error);
-    assert(s && s->cdFirst && s->cpus == 1);
-    now = *s;
-    now.cdFirst = false;
-    assert(proxmox::settingsChange(R"({"data":{"boot":"legacy=dcn","ide0":"x,media=cdrom"}})", *s, now).queryItemValue("boot", QUrl::FullyDecoded) == "legacy=cnd");
-    assert(!proxmox::guestSettings(R"({"data":{"memory":512}})", false, node, &error)->hasCd);
-    const QByteArray ct = R"({"data":{"memory":1024,"swap":256,"digest":"d1"}})";
-    s = proxmox::guestSettings(ct, true, node, &error);
-    assert(s && s->container && s->cpus == 8 && s->swapMiB == 256 && !s->hasCd); // no cores: all of the node's
-    now = *s;
-    now.swapMiB = 1024;
-    change = proxmox::settingsChange(ct, *s, now);
-    assert(change.queryItemValue("swap") == "1024" && !change.hasQueryItem("cores") && change.queryItemValue("digest") == "d1");
-    error.clear();
-    assert(!proxmox::guestSettings(R"({"data":null,"message":"VM 999 does not exist"})", false, node, &error) && error == "VM 999 does not exist");
-
-    assert(proxmox::pendingKeys(R"({"data":[{"key":"memory","value":2048,"pending":4096},{"key":"cores","value":2},{"key":"ide2","delete":1}]})") ==
-           QStringList({"memory", "ide2"}));
     assert(proxmox::storageNames(R"({"data":[{"storage":"local"},{"storage":"nas"}]})") == QStringList({"local", "nas"}));
-    assert(proxmox::volumeIds(R"({"data":[{"volid":"local:iso/a.iso"},{"volid":"local:iso/b.iso"}]})") == QStringList({"local:iso/a.iso", "local:iso/b.iso"}));
+    const auto isos = proxmox::isoImages(R"({"data":[{"volid":"nas:iso/b.iso","size":3221225472},{"volid":"local:iso/A.iso","size":1048576}]})");
+    assert(isos.size() == 2 && isos[0].value == "local:iso/A.iso" && isos[0].columns == QStringList({"A.iso", "1.00 MiB"}) && isos[1].columns[1] == "3.00 GiB");
     const auto snaps = proxmox::parseSnapshots(R"({"data":[{"name":"current","parent":"second","running":1},
         {"name":"second","snaptime":1700000200,"vmstate":1,"parent":"first","description":"after updates\n"},
         {"name":"first","snaptime":1700000100}]})");
@@ -618,6 +575,9 @@ static void proxmoxTests()
     QUrlQuery boot;
     boot.addQueryItem("boot", "order=ide2;scsi0");
     assert(proxmox::formBody(boot) == "boot=order%3Dide2%3Bscsi0");
+    QUrlQuery keys; // a value that is itself percent-encoded, as sshkeys: "%" escaped first
+    keys.addQueryItem("sshkeys", QString("ssh-ed25519%20AAAA").replace('%', "%25"));
+    assert(proxmox::formBody(keys) == "sshkeys=ssh-ed25519%2520AAAA");
 
     QString digest;
     const auto all = proxmox::configRows(R"({"data":[{"key":"digest","value":"abc"},{"key":"cores","value":2,"pending":4},
@@ -626,15 +586,22 @@ static void proxmoxTests()
         {"key":"memory","value":"512"},{"key":"scsi1","pending":"local:2,format=qcow2"},{"key":"onboot","value":1},{"key":"parent","value":"s1"},
         {"key":"scsihw","value":"virtio-scsi-single"},{"key":"net10","value":"e1000,bridge=vmbr1"}]})", &digest);
     assert(digest == "abc" && all.size() == 12);
-    const auto hw = proxmox::pageRows(all, false, false);
-    QStringList keys;
-    for (const auto& r : hw) keys << r.key;
-    assert(keys.join(' ') == "memory cores scsihw ide2 scsi0 scsi1 net0 net10 unused0");
-    assert(hw[1].hasPending && hw[1].pending == "4" && hw[1].shown() == "4" && hw[8].deleting && !hw[5].hasValue);
-    assert(!proxmox::isDisk(hw[3]) && proxmox::isDisk(hw[4]) && proxmox::isDisk(hw[5]) && !proxmox::isDisk(hw[6]));
-    const auto opts = proxmox::pageRows(all, false, true);
-    assert(opts[0].key == "name" && opts[1].key == "onboot" && opts[1].value == "1" && opts[2].key == "startup" && !opts[2].hasValue);
-    assert(std::none_of(opts.begin(), opts.end(), [](const auto& r) { return r.key == "parent" || r.key == "cores" || r.key == "smbios"; }));
+    auto ids = [](const std::vector<proxmox::Item>& items) {
+        QStringList out;
+        for (const auto& i : items) out << i.id;
+        return out.join(' ');
+    };
+    const auto hw = proxmox::pageItems(all, false, "hardware");
+    assert(ids(hw) == "memory processors bios vga machine scsihw ide2 scsi0 scsi1 net0 net10 unused0");
+    assert(hw[1].keys.contains("cores") && hw[5].keys == QStringList({"scsihw"}));
+    assert(all[0].key == "cores" && all[0].hasPending && all[0].shown() == "4" && all[4].deleting && !all[7].hasValue);
+    assert(!proxmox::isDisk(all[3]) && proxmox::isDisk(all[2]) && proxmox::isDisk(all[7]) && !proxmox::isDisk(all[1]));
+    assert(ids(proxmox::pageItems(all, false, "options")) ==
+           "name onboot startup ostype boot tablet hotplug acpi kvm freeze localtime startdate smbios1 agent protection spice_enhancements vmstatestorage "
+           "description");
+    assert(ids(proxmox::pageItems(all, false, "cloudinit")) == "ciuser cipassword searchdomain nameserver sshkeys ciupgrade ipconfig0 ipconfig10");
+    assert(proxmox::pageOf("parent", false).isEmpty() && proxmox::pageOf("args", false) == "options" && proxmox::pageOf("sshkeys", false) == "cloudinit");
+    assert(proxmox::pageOf("nameserver", true) == "dns" && proxmox::pageOf("mp3", true) == "resources" && proxmox::pageOf("net1", true) == "network");
     assert(proxmox::freeKey(all, "scsi", 31) == "scsi2" && proxmox::freeKey(all, "net", 32) == "net1" && proxmox::freeKey(all, "ide", 3) == "ide0");
     assert(proxmox::freeKey(all, "scsi", 2).isEmpty());
     auto props = proxmox::splitProps("virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1");
@@ -649,15 +616,28 @@ static void proxmoxTests()
     assert(proxmox::newDisk(storages[0], 8, {}) == "local:8,format=qcow2" && proxmox::newDisk(storages[1], 8, {}) == "zfs:8");
     assert(proxmox::newDisk(storages[1], 4, "/srv") == "zfs:4,mp=/srv");
     assert(proxmox::bridgeNames(R"({"data":[{"iface":"vmbr1"},{"iface":"vmbr0"}]})") == QStringList({"vmbr0", "vmbr1"}));
-    const auto usb = proxmox::usbDevices(R"({"data":[{"class":9,"vendid":"1d6b","prodid":"0002","product":"xHCI Host Controller"},
-        {"class":0,"vendid":"0d8c","prodid":"0014","manufacturer":"C-Media","product":"USB Audio"},{"class":0,"vendid":"0d8c","prodid":"0014"},
-        {"class":224,"vendid":"8087","prodid":"0029"}]})");
-    assert(usb.size() == 2 && usb[0].id == "0d8c:0014" && usb[0].text == "C-Media USB Audio (0d8c:0014)" && usb[1].text == "8087:0029");
-    const auto pci = proxmox::pciDevices(R"({"data":[{"id":"0000:02:00.0","device_name":"I226-V"},{"id":"0000:01:00.0"}]})");
-    assert(pci.size() == 2 && pci[0].text == "0000:01:00.0" && pci[1].text == "0000:02:00.0  I226-V");
-    const auto ctRows = proxmox::pageRows(proxmox::configRows(R"({"data":[{"key":"rootfs","value":"local:8"},{"key":"mp0","value":"local:1,mp=/a"},
-        {"key":"hostname","value":"c"},{"key":"swap","value":512},{"key":"memory","value":1024}]})", nullptr), true, false);
-    assert(ctRows.size() == 4 && ctRows[0].key == "memory" && ctRows[1].key == "swap" && ctRows[2].key == "rootfs" && proxmox::isDisk(ctRows[3]));
+    const QByteArray usbJson = R"({"data":[{"class":9,"vendid":"1d6b","prodid":"0002","product":"xHCI Host Controller","busnum":1},
+        {"class":0,"vendid":"0d8c","prodid":"0014","manufacturer":"C-Media","product":"USB Audio","speed":"12","busnum":3,"usbpath":"1"},
+        {"class":0,"vendid":"0d8c","prodid":"0014","busnum":3,"usbpath":"2"},{"class":224,"vendid":"8087","prodid":"0029","speed":"480"}]})";
+    const auto usb = proxmox::usbDevices(usbJson, false);
+    assert(usb.size() == 2 && usb[0].value == "0d8c:0014" && usb[0].columns == QStringList({"0d8c:0014", "C-Media", "USB Audio", "USB 1.x"}));
+    assert(usb[1].columns[3] == "USB 2.0");
+    const auto ports = proxmox::usbDevices(usbJson, true);
+    assert(ports.size() == 2 && ports[0].value == "3-1" && ports[1].value == "3-2");
+    const auto pci = proxmox::pciDevices(R"({"data":[{"id":"0000:02:00.0","device_name":"I226-V","iommugroup":12},{"id":"0000:01:00.0","iommugroup":-1}]})");
+    assert(pci.size() == 2 && pci[0].value == "0000:01:00.0" && pci[0].columns[1].isEmpty() && pci[1].columns[1] == "12" && pci[1].columns[3] == "I226-V");
+    const auto cpus = proxmox::cpuModels(R"({"data":[{"name":"kvm64","vendor":"default"},{"name":"Skylake","vendor":"GenuineIntel"},
+        {"name":"EPYC","vendor":"AuthenticAMD"},{"name":"athlon","vendor":"AuthenticAMD"}]})");
+    QStringList models;
+    for (const auto& c : cpus) models << c.value;
+    assert(models.join(' ') == "athlon EPYC Skylake host kvm64 max" && cpus[0].columns[1] == "AMD" && cpus[2].columns[1] == "Intel");
+    const auto machines = proxmox::machineVersions(R"({"data":[{"id":"pc-q35-9.2+pve1","type":"q35","version":"9.2+pve1","changes":"x"}]})");
+    assert(machines.size() == 1 && machines[0].value == "pc-q35-9.2+pve1" && machines[0].columns == QStringList({"9.2+pve1", "q35", "x"}));
+    assert(proxmox::humanSize(8ll << 30) == "8.00 GiB" && proxmox::humanSize(512) == "512 B");
+    const auto ctRows = proxmox::configRows(R"({"data":[{"key":"rootfs","value":"local:8"},{"key":"mp0","value":"local:1,mp=/a"},
+        {"key":"hostname","value":"c"},{"key":"swap","value":512},{"key":"memory","value":1024},{"key":"net0","value":"name=eth0"}]})", nullptr);
+    assert(ids(proxmox::pageItems(ctRows, true, "resources")) == "memory swap cores rootfs mp0" && proxmox::isDisk(ctRows[1]));
+    assert(ids(proxmox::pageItems(ctRows, true, "dns")) == "hostname searchdomain nameserver" && ids(proxmox::pageItems(ctRows, true, "network")) == "net0");
 }
 
 static void hypervTests()

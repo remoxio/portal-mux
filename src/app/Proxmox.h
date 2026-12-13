@@ -64,13 +64,7 @@ bool usesSpice(const QByteArray& statusJson); // GET …/status/current
 QString errorText(const QByteArray& json);
 QByteArray formBody(const QUrlQuery& query); // as Proxmox reads a form: "+" is a space there, ";" splits as "&"
 
-// GET …/config (pending changes applied); node: its limits
-std::optional<VmSettings> guestSettings(const QByteArray& configJson, bool container, const Node& node, QString* error);
-// PUT …/config, from was to now; empty if nothing changed
-QUrlQuery settingsChange(const QByteArray& configJson, const VmSettings& was, const VmSettings& now);
-QStringList pendingKeys(const QByteArray& json);  // GET …/pending
 QStringList storageNames(const QByteArray& json); // GET /nodes/{node}/storage
-QStringList volumeIds(const QByteArray& json);    // GET …/storage/{storage}/content
 std::vector<VmSnapshot> parseSnapshots(const QByteArray& json); // GET …/snapshot, oldest first
 // GET /nodes/{node}/tasks/{upid}/status: false while it runs; error: why it failed
 bool taskEnded(const QByteArray& json, QString* error);
@@ -82,8 +76,13 @@ struct ConfigRow {
     QString shown() const { return hasPending ? pending : value; }
 };
 std::vector<ConfigRow> configRows(const QByteArray& json, QString* digest);
-// the web UI's Hardware or Options rows, in its order; Options adds the usual ones not set
-std::vector<ConfigRow> pageRows(const std::vector<ConfigRow>& rows, bool container, bool options);
+// The Settings window's pages, as the web UI's: a VM's "hardware", "cloudinit", "options"; a container's "resources", "network", "dns", "options"
+QString pageOf(const QString& key, bool container); // empty: not shown
+struct Item {
+    QString id;       // its key, or a group's: "memory", "processors", a container's "cores"
+    QStringList keys; // the config keys it shows
+};
+std::vector<Item> pageItems(const std::vector<ConfigRow>& rows, bool container, const QString& page); // in the web UI's order, the usual ones even when not set
 bool isDisk(const ConfigRow& row);                                                      // a disk, not a CD/DVD drive
 QString freeKey(const std::vector<ConfigRow>& rows, const QString& prefix, int count); // empty if all are taken
 // a property string, "virtio=BC:24:11:0:0:1,bridge=vmbr0,firewall=1": in order, a bare item with an empty name
@@ -95,14 +94,20 @@ void setProp(Props& props, const QString& name, const QString& value); // empty 
 QStringList bridgeNames(const QByteArray& json);                       // GET /nodes/{node}/network?type=any_bridge
 struct Storage {
     QString name, type;
-    long long avail = 0;
+    long long avail = 0, total = 0;
 };
 std::vector<Storage> parseStorages(const QByteArray& json);                                        // GET /nodes/{node}/storage
 QString newDisk(const Storage& storage, int gib, const QString& mountPath); // a VM's disk, or a container's mount point
-struct HostDevice {
-    QString id, text;
+QString humanSize(long long bytes); // "8.00 GiB"
+// a choice with a table's columns
+struct GridRow {
+    QString value;
+    QStringList columns;
 };
-std::vector<HostDevice> usbDevices(const QByteArray& json); // GET /nodes/{node}/hardware/usb: vendor:product, no hubs
-std::vector<HostDevice> pciDevices(const QByteArray& json); // GET /nodes/{node}/hardware/pci
+std::vector<GridRow> usbDevices(const QByteArray& json, bool ports); // GET /nodes/{node}/hardware/usb: vendor:product or bus-port; no hubs
+std::vector<GridRow> pciDevices(const QByteArray& json);             // GET /nodes/{node}/hardware/pci
+std::vector<GridRow> cpuModels(const QByteArray& json);              // GET /nodes/{node}/capabilities/qemu/cpu: model, vendor
+std::vector<GridRow> machineVersions(const QByteArray& json);        // …/capabilities/qemu/machines: version, type, changes
+std::vector<GridRow> isoImages(const QByteArray& json);              // GET …/storage/{storage}/content?content=iso: name, size
 
 } // namespace proxmox

@@ -67,8 +67,8 @@ COLD = {"sockets", "cores", "memory", "boot", "cpu", "bios", "machine", "vga", "
 DRIVE = re.compile(r"(ide|sata|scsi|virtio|mp)\d+|rootfs|efidisk0|tpmstate0")
 KEY = re.compile(r"(name|hostname|description|onboot|startup|ostype|boot|tablet|hotplug|acpi|kvm|freeze|localtime|agent|protection|tags|"
                  r"memory|balloon|shares|swap|sockets|cores|cpu|vcpus|cpulimit|cpuunits|numa|affinity|bios|vga|machine|scsihw|console|tty|cmode|"
-                 r"features|arch|spice_enhancements|vmstatestorage|audio0|rng0|(ide|sata|scsi|virtio|net|usb|hostpci|serial|unused|mp)\d+|rootfs|"
-                 r"efidisk0|tpmstate0)")
+                 r"features|arch|spice_enhancements|vmstatestorage|audio0|rng0|(ide|sata|scsi|virtio|net|usb|hostpci|serial|unused|mp|ipconfig)\d+|"
+                 r"rootfs|efidisk0|tpmstate0|ciuser|cipassword|searchdomain|nameserver|sshkeys|ciupgrade|citype|cicustom|smbios1|startdate|vmgenid)")
 BRIDGES = ["vmbr0", "vmbr1"]
 STORAGES = [dict(storage="local", type="dir", content="iso,vztmpl,images", avail=80 << 30), dict(storage="local-lvm", type="lvmthin", content="images,rootdir", avail=200 << 30)]
 SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
@@ -97,6 +97,10 @@ def remove(vmid, key):
 
 def allocate(vmid, key, value, kind):
     """"local-lvm:8,format=qcow2" makes a disk; "virtio,bridge=…" gets an address."""
+    if key == "cipassword":
+        return "**********"  # Proxmox keeps a hash and shows this
+    if DRIVE.fullmatch(key) and (m := re.fullmatch(r"([\w-]+):cloudinit", value)):
+        return f"{m[1]}:vm-{vmid}-cloudinit,media=cdrom"
     if (DRIVE.fullmatch(key) or key.startswith("unused")) and (m := re.fullmatch(r"([\w-]+):(\d+)((,.*)?)", value)):
         storage, size, rest = m[1], m[2], ",".join(x for x in m[3].split(",") if x and not x.startswith("format="))
         used = " ".join(map(str, CONFIGS[vmid].values())) + " ".join(map(str, PENDING.get(vmid, {}).values()))
@@ -257,6 +261,13 @@ class Api(http.server.BaseHTTPRequestHandler):
         if len(parts) == 7 and parts[3] == "nodes" and parts[5:] == ["hardware", "pci"]:
             return self.reply(200, [{"id": "0000:01:00.0", "class": "0x030000", "device_name": "GA102 [GeForce RTX 3080]", "vendor_name": "NVIDIA", "iommugroup": 14},
                                     {"id": "0000:01:00.1", "class": "0x040300", "device_name": "GA102 High Definition Audio", "vendor_name": "NVIDIA", "iommugroup": 14}])
+        if len(parts) == 8 and parts[3] == "nodes" and parts[5:] == ["capabilities", "qemu", "cpu"]:
+            return self.reply(200, [{"custom": 0, "name": n, "vendor": v} for n, v in (("kvm64", "default"), ("qemu64", "default"), ("x86-64-v2-AES", "default"),
+                                    ("x86-64-v3", "default"), ("EPYC", "AuthenticAMD"), ("EPYC-Genoa", "AuthenticAMD"), ("athlon", "AuthenticAMD"),
+                                    ("Skylake-Client", "GenuineIntel"), ("Haswell", "GenuineIntel"), ("SapphireRapids", "GenuineIntel"))])
+        if len(parts) == 8 and parts[3] == "nodes" and parts[5:] == ["capabilities", "qemu", "machines"]:
+            return self.reply(200, [{"id": f"pc-{t}-{v}", "type": t, "version": v, "changes": c} for v, c in (("9.2+pve1", "Enable hv_emcs"), ("9.0", ""), ("8.1", ""))
+                                    for t in ("i440fx", "q35")])
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "network":
             return self.reply(200, [{"iface": b, "type": "bridge", "active": 1} for b in BRIDGES])
         if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
@@ -456,6 +467,23 @@ class Api(http.server.BaseHTTPRequestHandler):
                     snaps.append(dict(name=name, snaptime=int(time.time()), vmstate=int(form.get("vmstate") == "1"), description=form.get("description", "")))
                     CURRENT[vmid] = name
                     return self.reply(200, task(node, vmid, "qmsnapshot"))
+                if parts[7] in ("move_disk", "move_volume") and len(parts) == 8:
+                    if form.pop("digest", digest(vmid)) != digest(vmid):
+                        return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")
+                    key = form.get("disk") or form.get("volume", "")
+                    value, target = CONFIGS[vmid].get(key), form.get("storage", "")
+                    if not value or not DRIVE.fullmatch(key):
+                        return self.reply(500, message=f"disk '{key}' does not exist\n")
+                    if not any(s["storage"] == target for s in STORAGES):
+                        return self.reply(500, message=f"storage '{target}' does not exist\n")
+                    if volume(value).split(":")[0] == target:
+                        return self.reply(500, message=f"unable to move disk '{key}' - target storage is the same as source\n")
+                    if form.get("delete") != "1":
+                        n = next(i for i in range(256) if f"unused{i}" not in CONFIGS[vmid])
+                        CONFIGS[vmid][f"unused{n}"] = volume(value)
+                    CONFIGS[vmid][key] = target + ":" + volume(value).split(":", 1)[1].split("/")[-1].replace(".qcow2", "") + value[len(volume(value)):]
+                    print("move:", vmid, key, target, "delete" if form.get("delete") == "1" else "keep", flush=True)
+                    return self.reply(200, task(node, vmid, "qmmove"))
                 if parts[7] == "config" and len(parts) == 8 and kind == "qemu":
                     failed = update(vmid, g, form)
                     if failed:
@@ -492,13 +520,18 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
-        if len(parts) != 8 or parts[3] != "nodes" or parts[7] not in ("config", "resize"):
+        if len(parts) != 8 or parts[3] != "nodes" or parts[7] not in ("config", "resize", "cloudinit"):
             return self.reply(501, reason=f"Method 'PUT {self.path}' not implemented")
         with lock:
             vmid = int(parts[6])
             g = GUESTS.get(vmid)
             if not g or g["node"] != parts[4] or g["type"] != parts[5]:
                 return self.reply(500, message=f"VM {vmid} does not exist\n")
+            if parts[7] == "cloudinit":
+                if form:
+                    return self.reply(400, reason="Parameter verification failed.", errors={k: "property is not defined in schema" for k in form})
+                print("cloudinit: regenerate", vmid, flush=True)
+                return self.reply(200, None)
             if parts[7] == "resize":
                 if form.pop("digest", digest(vmid)) != digest(vmid):
                     return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")

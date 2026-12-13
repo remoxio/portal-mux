@@ -158,117 +158,6 @@ QByteArray formBody(const QUrlQuery& query)
 
 static QJsonObject config(const QByteArray& json) { return data(json, nullptr).toObject(); }
 
-static int number(const QJsonObject& o, const char* key, int fallback) // numbers come as either
-{
-    const QJsonValue v = o.value(QLatin1String(key));
-    return v.isUndefined() ? fallback : v.toVariant().toInt();
-}
-
-static QString cdDrive(const QJsonObject& c) // the first CD/DVD drive's key: ide2…
-{
-    static const QRegularExpression drive(QStringLiteral("^(ide|sata|scsi)(\\d+)$"));
-    QString first;
-    int rank = 1 << 30;
-    for (auto it = c.begin(); it != c.end(); ++it)
-        if (const auto m = drive.match(it.key()); m.hasMatch() && it.value().toString().contains(QLatin1String("media=cdrom")))
-            if (const int r = QStringList{QStringLiteral("ide"), QStringLiteral("sata"), QStringLiteral("scsi")}.indexOf(m.captured(1)) * 100 +
-                              m.captured(2).toInt();
-                r < rank) {
-                rank = r;
-                first = it.key();
-            }
-    return first;
-}
-
-static QStringList bootOrder(const QString& boot) // "order=scsi0;ide2;net0"; empty for the legacy "cdn"
-{
-    for (const QString& part : boot.split(QLatin1Char(',')))
-        if (part.startsWith(QLatin1String("order="))) return part.mid(6).split(QLatin1Char(';'), Qt::SkipEmptyParts);
-    return {};
-}
-
-static QString legacyBoot(const QString& boot)
-{
-    if (boot.isEmpty()) return QStringLiteral("cdn"); // Proxmox's default
-    for (const QString& part : boot.split(QLatin1Char(',')))
-        if (!part.contains(QLatin1Char('=')) || part.startsWith(QLatin1String("legacy="))) return part.section(QLatin1Char('='), -1);
-    return {};
-}
-
-std::optional<VmSettings> guestSettings(const QByteArray& json, bool container, const Node& node, QString* error)
-{
-    const QJsonObject c = config(json);
-    if (c.isEmpty()) {
-        if (error) *error = errorText(json).isEmpty() ? tr("Proxmox sent no configuration.") : errorText(json);
-        return std::nullopt;
-    }
-    VmSettings s;
-    s.container = container;
-    s.maxCpus = node.maxcpu;
-    s.maxMemoryMiB = int(node.maxmem >> 20);
-    s.memoryMiB = c.value(QLatin1String("memory")).toVariant().toString().section(QLatin1Char(','), 0, 0).remove(QLatin1String("current=")).toInt();
-    if (!s.memoryMiB) s.memoryMiB = 512; // Proxmox's default
-    if (container) {
-        s.cpus = number(c, "cores", node.maxcpu); // none: all of the node's
-        s.swapMiB = number(c, "swap", 512);
-        return s;
-    }
-    s.cpus = number(c, "sockets", 1) * number(c, "cores", 1);
-    s.cpusFixed = c.contains(QLatin1String("vcpus")); // hot-plugged ones: the web UI's
-    const QString cd = cdDrive(c);
-    s.hasCd = !cd.isEmpty();
-    if (s.hasCd) {
-        const QString volume = c.value(cd).toString().section(QLatin1Char(','), 0, 0);
-        s.iso = volume == QLatin1String("none") ? QString() : volume;
-        const QString boot = c.value(QLatin1String("boot")).toString();
-        const QStringList order = bootOrder(boot);
-        s.cdFirst = order.isEmpty() ? legacyBoot(boot).startsWith(QLatin1Char('d')) : order.first() == cd;
-    }
-    return s;
-}
-
-QUrlQuery settingsChange(const QByteArray& json, const VmSettings& was, const VmSettings& now)
-{
-    const QJsonObject c = config(json);
-    QUrlQuery q;
-    auto set = [&q](const char* key, const QString& value) { q.addQueryItem(QLatin1String(key), value); };
-    if (now.cpus != was.cpus) {
-        const int sockets = now.container ? 1 : number(c, "sockets", 1);
-        if (sockets > 1 && now.cpus % sockets) set("sockets", QStringLiteral("1"));
-        set("cores", QString::number(now.cpus % sockets ? now.cpus : now.cpus / sockets));
-    }
-    if (now.memoryMiB != was.memoryMiB) set("memory", QString::number(now.memoryMiB));
-    if (now.container && now.swapMiB != was.swapMiB) set("swap", QString::number(now.swapMiB));
-    const QString cd = cdDrive(c);
-    if (!now.container && !cd.isEmpty()) {
-        if (now.iso != was.iso) set(cd.toLatin1().constData(), (now.iso.isEmpty() ? QStringLiteral("none") : now.iso) + QStringLiteral(",media=cdrom"));
-        if (now.cdFirst != was.cdFirst) {
-            const QString boot = c.value(QLatin1String("boot")).toString();
-            QStringList order = bootOrder(boot);
-            if (!order.isEmpty()) {
-                order.removeAll(cd);
-                if (now.cdFirst) order.prepend(cd);
-                else order.append(cd);
-                set("boot", QStringLiteral("order=") + order.join(QLatin1Char(';')));
-            } else {
-                QString legacy = legacyBoot(boot).remove(QLatin1Char('d'));
-                set("boot", QStringLiteral("legacy=") + (now.cdFirst ? QLatin1Char('d') + legacy : legacy + QLatin1Char('d')));
-            }
-        }
-    }
-    if (!q.isEmpty()) set("digest", c.value(QLatin1String("digest")).toString()); // refused if it changed meanwhile
-    return q;
-}
-
-QStringList pendingKeys(const QByteArray& json)
-{
-    QStringList keys;
-    for (const QJsonValue& v : data(json, nullptr).toArray())
-        if (const QJsonObject o = v.toObject(); o.contains(QLatin1String("pending")) || o.contains(QLatin1String("delete")))
-            keys << o.value(QLatin1String("key")).toString();
-    return keys;
-}
-
 static QStringList listed(const QByteArray& json, const char* key)
 {
     QStringList out;
@@ -278,8 +167,6 @@ static QStringList listed(const QByteArray& json, const char* key)
 }
 
 QStringList storageNames(const QByteArray& json) { return listed(json, "storage"); }
-
-QStringList volumeIds(const QByteArray& json) { return listed(json, "volid"); }
 
 std::vector<VmSnapshot> parseSnapshots(const QByteArray& json)
 {
@@ -339,38 +226,64 @@ static std::pair<QString, int> numbered(const QString& key) // "scsi0": ("scsi",
     return m.hasMatch() ? std::pair{m.captured(1), m.captured(2).toInt()} : std::pair{key, -1};
 }
 
-std::vector<ConfigRow> pageRows(const std::vector<ConfigRow>& rows, bool container, bool options)
+QString pageOf(const QString& key, bool container)
 {
-    static const QStringList vmHardware = {
-        "memory", "balloon", "shares", "sockets", "cores", "cpu", "vcpus", "cpulimit", "cpuunits", "numa", "affinity", "bios", "vga", "machine", "scsihw",
-        "ide", "sata", "scsi", "virtio", "efidisk", "tpmstate", "net", "usb", "hostpci", "serial", "parallel", "audio", "rng", "virtiofs", "unused"};
-    static const QStringList ctHardware = {"memory", "swap", "cores", "cpulimit", "cpuunits", "rootfs", "mp", "net", "dev", "unused"};
+    static const QStringList hidden = {"parent", "template", "lock", "snaptime", "vmstate", "runningmachine", "runningcpu", "meta", "digest"};
+    static const QStringList vmHardware = {"memory", "balloon", "shares", "sockets", "cores", "cpu", "vcpus", "cpulimit", "cpuunits", "numa", "affinity",
+                                           "bios", "vga", "machine", "scsihw", "ide", "sata", "scsi", "virtio", "efidisk", "tpmstate", "net", "usb",
+                                           "hostpci", "serial", "parallel", "audio", "rng", "virtiofs", "unused"};
+    static const QStringList vmCloud = {"ciuser", "cipassword", "searchdomain", "nameserver", "sshkeys", "ciupgrade", "ipconfig", "citype", "cicustom"};
+    static const QStringList ctResources = {"memory", "swap", "cores", "cpulimit", "cpuunits", "rootfs", "mp", "dev", "unused"};
+    static const QStringList ctDns = {"hostname", "searchdomain", "nameserver"};
+    if (hidden.contains(key)) return {};
+    const QString prefix = numbered(key).first;
+    if (container)
+        return ctResources.contains(prefix) ? QStringLiteral("resources") : prefix == QLatin1String("net") ? QStringLiteral("network")
+               : ctDns.contains(key)                                                                       ? QStringLiteral("dns")
+                                                                                                           : QStringLiteral("options");
+    return vmHardware.contains(prefix) ? QStringLiteral("hardware") : vmCloud.contains(prefix) ? QStringLiteral("cloudinit") : QStringLiteral("options");
+}
+
+std::vector<Item> pageItems(const std::vector<ConfigRow>& rows, bool container, const QString& page)
+{
+    // shown even when not set, in the web UI's order; a group is one row for several keys
+    static const std::vector<Item> vmHardware = {{"memory", {"memory", "balloon", "shares"}},
+                                                 {"processors", {"sockets", "cores", "cpu", "vcpus", "cpulimit", "cpuunits", "numa", "affinity"}},
+                                                 {"bios", {"bios"}}, {"vga", {"vga"}}, {"machine", {"machine"}}, {"scsihw", {"scsihw"}}};
+    static const std::vector<Item> ctResources = {{"memory", {"memory"}}, {"swap", {"swap"}}, {"cores", {"cores", "cpulimit", "cpuunits"}}, {"rootfs", {"rootfs"}}};
+    static const std::vector<Item> ctDns = {{"hostname", {"hostname"}}, {"searchdomain", {"searchdomain"}}, {"nameserver", {"nameserver"}}};
+    static const std::vector<Item> vmCloud = {{"ciuser", {"ciuser"}},           {"cipassword", {"cipassword"}}, {"searchdomain", {"searchdomain"}},
+                                              {"nameserver", {"nameserver"}}, {"sshkeys", {"sshkeys"}},       {"ciupgrade", {"ciupgrade"}}};
     static const QStringList vmOptions = {"name", "onboot", "startup", "ostype", "boot", "tablet", "hotplug", "acpi", "kvm", "freeze", "localtime",
-                                          "startdate", "smbios", "agent", "protection", "spice_enhancements", "vmstatestorage", "description"};
-    static const QStringList ctOptions = {"hostname", "onboot", "startup", "ostype", "arch", "console", "tty", "cmode", "protection", "unprivileged",
-                                          "features", "description"};
-    static const QStringList hidden = {"parent", "template", "lock", "snaptime", "vmstate", "runningmachine", "runningcpu", "meta"};
-    const QStringList& hardware = container ? ctHardware : vmHardware;
-    const QStringList& order = options ? (container ? ctOptions : vmOptions) : hardware;
-    std::vector<ConfigRow> out;
+                                          "startdate", "smbios1", "agent", "protection", "spice_enhancements", "vmstatestorage", "description"};
+    static const QStringList ctOptions = {"onboot", "startup", "ostype", "arch", "console", "tty", "cmode", "protection", "unprivileged", "features",
+                                          "description"};
+    static const QStringList order = {"ide", "sata", "scsi", "virtio", "efidisk", "tpmstate", "net", "usb", "hostpci", "serial", "parallel", "audio",
+                                      "rng", "virtiofs", "numa", "ipconfig", "rootfs", "mp", "dev", "unused"};
+    std::vector<Item> out;
+    if (page == QLatin1String("options"))
+        for (const QString& key : container ? ctOptions : vmOptions) out.push_back({key, {key}});
+    else
+        for (const Item& i : page == QLatin1String("hardware") ? vmHardware : page == QLatin1String("resources") ? ctResources
+                             : page == QLatin1String("dns")    ? ctDns
+                             : page == QLatin1String("cloudinit")
+                                 ? vmCloud
+                                 : std::vector<Item>{})
+            out.push_back(i);
+    std::vector<QString> keys;
     for (const ConfigRow& r : rows)
-        if (!hidden.contains(r.key) && hardware.contains(numbered(r.key).first) != options) out.push_back(r);
-    static const QStringList vmUsual = {"name", "onboot", "startup", "ostype", "boot", "tablet", "hotplug", "acpi", "kvm", "freeze", "localtime",
-                                        "agent", "protection", "description"};
-    if (options)
-        for (const QString& key : container ? ctOptions : vmUsual)
-            if (std::none_of(out.begin(), out.end(), [&](const ConfigRow& r) { return r.key == key; }))
-                out.push_back([&] {
-                    ConfigRow r;
-                    r.key = key;
-                    return r;
-                }());
-    auto rank = [&](const ConfigRow& r) {
-        const auto [prefix, n] = numbered(r.key);
+        if (pageOf(r.key, container) == page) keys.push_back(r.key);
+    if (page == QLatin1String("cloudinit")) // an IP config for each network device
+        for (const ConfigRow& r : rows)
+            if (const auto [prefix, n] = numbered(r.key); prefix == QLatin1String("net") && n >= 0) keys.push_back(QStringLiteral("ipconfig%1").arg(n));
+    auto rank = [](const QString& key) {
+        const auto [prefix, n] = numbered(key);
         const qsizetype i = order.indexOf(prefix);
-        return std::tuple{i < 0 ? order.size() : i, prefix, n};
+        return std::tuple(i < 0 ? order.size() : i, prefix, n);
     };
-    std::stable_sort(out.begin(), out.end(), [&](const ConfigRow& a, const ConfigRow& b) { return rank(a) < rank(b); });
+    std::sort(keys.begin(), keys.end(), [&](const QString& a, const QString& b) { return rank(a) < rank(b); });
+    for (const QString& key : keys)
+        if (std::none_of(out.begin(), out.end(), [&](const Item& i) { return i.keys.contains(key); })) out.push_back({key, {key}});
     return out;
 }
 
@@ -437,7 +350,7 @@ std::vector<Storage> parseStorages(const QByteArray& json)
     for (const QJsonValue& v : data(json, nullptr).toArray()) {
         const QJsonObject o = v.toObject();
         out.push_back({o.value(QLatin1String("storage")).toString(), o.value(QLatin1String("type")).toString(),
-                       o.value(QLatin1String("avail")).toVariant().toLongLong()});
+                       o.value(QLatin1String("avail")).toVariant().toLongLong(), o.value(QLatin1String("total")).toVariant().toLongLong()});
     }
     std::sort(out.begin(), out.end(), [](const Storage& a, const Storage& b) { return a.name < b.name; });
     return out;
@@ -452,28 +365,100 @@ QString newDisk(const Storage& storage, int gib, const QString& mountPath)
     return value;
 }
 
-std::vector<HostDevice> usbDevices(const QByteArray& json)
+QString humanSize(long long bytes)
 {
-    std::vector<HostDevice> out;
+    static const char* const units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+    double v = double(bytes);
+    int u = 0;
+    while (v >= 1024 && u < 4) {
+        v /= 1024;
+        ++u;
+    }
+    return u ? QStringLiteral("%1 %2").arg(v, 0, 'f', 2).arg(QLatin1String(units[u])) : QStringLiteral("%1 B").arg(bytes);
+}
+
+static QString usbSpeed(const QString& mbps)
+{
+    const double v = mbps.toDouble();
+    return v >= 20000 ? QStringLiteral("USB 3.2") : v >= 10000 ? QStringLiteral("USB 3.1") : v >= 5000 ? QStringLiteral("USB 3.0")
+         : v >= 480   ? QStringLiteral("USB 2.0")
+         : v > 0      ? QStringLiteral("USB 1.x")
+                      : QString();
+}
+
+std::vector<GridRow> usbDevices(const QByteArray& json, bool ports)
+{
+    std::vector<GridRow> out;
     for (const QJsonValue& v : data(json, nullptr).toArray()) {
         const QJsonObject o = v.toObject();
-        const QString id = text(o.value(QLatin1String("vendid"))) + QLatin1Char(':') + text(o.value(QLatin1String("prodid")));
-        if (o.value(QLatin1String("class")).toInt() == 9 || std::any_of(out.begin(), out.end(), [&](const HostDevice& d) { return d.id == id; })) continue;
-        const QString name = (text(o.value(QLatin1String("manufacturer"))) + QLatin1Char(' ') + text(o.value(QLatin1String("product")))).trimmed();
-        out.push_back({id, name.isEmpty() ? id : QStringLiteral("%1 (%2)").arg(name, id)});
+        const QString path = text(o.value(QLatin1String("usbpath")));
+        if (o.value(QLatin1String("class")).toInt() == 9 || (ports && path.isEmpty())) continue; // hubs
+        const QString id = ports ? text(o.value(QLatin1String("busnum"))) + QLatin1Char('-') + path
+                                 : text(o.value(QLatin1String("vendid"))) + QLatin1Char(':') + text(o.value(QLatin1String("prodid")));
+        if (std::any_of(out.begin(), out.end(), [&](const GridRow& r) { return r.value == id; })) continue;
+        out.push_back({id, {id, text(o.value(QLatin1String("manufacturer"))), text(o.value(QLatin1String("product"))), usbSpeed(text(o.value(QLatin1String("speed"))))}});
     }
     return out;
 }
 
-std::vector<HostDevice> pciDevices(const QByteArray& json)
+std::vector<GridRow> pciDevices(const QByteArray& json)
 {
-    std::vector<HostDevice> out;
+    std::vector<GridRow> out;
     for (const QJsonValue& v : data(json, nullptr).toArray()) {
         const QJsonObject o = v.toObject();
-        const QString id = o.value(QLatin1String("id")).toString(), name = o.value(QLatin1String("device_name")).toString();
-        out.push_back({id, name.isEmpty() ? id : QStringLiteral("%1  %2").arg(id, name)});
+        const QString id = o.value(QLatin1String("id")).toString();
+        const QJsonValue group = o.value(QLatin1String("iommugroup"));
+        out.push_back({id,
+                       {id, group.toInt(-1) < 0 ? QString() : text(group), o.value(QLatin1String("vendor_name")).toString(),
+                        o.value(QLatin1String("device_name")).toString(), o.value(QLatin1String("mdev")).toVariant().toBool() ? tr("Yes") : QString()}});
     }
-    std::sort(out.begin(), out.end(), [](const HostDevice& a, const HostDevice& b) { return a.id < b.id; });
+    std::sort(out.begin(), out.end(), [](const GridRow& a, const GridRow& b) { return a.value < b.value; });
+    return out;
+}
+
+std::vector<GridRow> cpuModels(const QByteArray& json)
+{
+    std::vector<GridRow> out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString vendor = o.value(QLatin1String("vendor")).toString();
+        out.push_back({o.value(QLatin1String("name")).toString(),
+                       {o.value(QLatin1String("name")).toString(), vendor == QLatin1String("AuthenticAMD") ? QStringLiteral("AMD")
+                                                                 : vendor == QLatin1String("GenuineIntel") ? QStringLiteral("Intel")
+                                                                                                           : tr("Other")}});
+    }
+    for (const char* name : {"host", "max"}) // the host's own, not in every version's list
+        if (!out.empty() && std::none_of(out.begin(), out.end(), [&](const GridRow& r) { return r.value == QLatin1String(name); }))
+            out.push_back({QLatin1String(name), {QLatin1String(name), tr("Other")}});
+    std::sort(out.begin(), out.end(), [](const GridRow& a, const GridRow& b) {
+        const bool otherA = a.columns[1] == tr("Other"), otherB = b.columns[1] == tr("Other");
+        if (otherA != otherB) return otherB;
+        if (a.columns[1] != b.columns[1]) return a.columns[1] < b.columns[1];
+        return a.value.compare(b.value, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+std::vector<GridRow> machineVersions(const QByteArray& json)
+{
+    std::vector<GridRow> out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        out.push_back({o.value(QLatin1String("id")).toString(),
+                       {o.value(QLatin1String("version")).toString(), o.value(QLatin1String("type")).toString(), o.value(QLatin1String("changes")).toString()}});
+    }
+    return out;
+}
+
+std::vector<GridRow> isoImages(const QByteArray& json)
+{
+    std::vector<GridRow> out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString volid = o.value(QLatin1String("volid")).toString();
+        out.push_back({volid, {volid.section(QLatin1Char('/'), -1), humanSize(o.value(QLatin1String("size")).toVariant().toLongLong())}});
+    }
+    std::sort(out.begin(), out.end(), [](const GridRow& a, const GridRow& b) { return a.columns[0].compare(b.columns[0], Qt::CaseInsensitive) < 0; });
     return out;
 }
 

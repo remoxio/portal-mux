@@ -6,35 +6,64 @@
 #include <QPointer>
 
 class ProxmoxClient;
+class QAction;
 class QComboBox;
 class QLabel;
+class QListWidget;
 class QPushButton;
+class QSpinBox;
+class QStackedWidget;
 class QTreeWidget;
+namespace proxmox::form {
+class Window;
+}
 
-// A guest's Hardware or Options, as Proxmox's web UI lists them; what waits for its next start in orange
+// A guest's settings as the web UI shows them: a VM's Hardware, Cloud-Init and Options; a container's Resources, Network, DNS and
+// Options. What waits for the next start in orange.
 class ProxmoxConfigDialog : public QDialog {
     Q_OBJECT
 public:
-    ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, bool options, QWidget* parent);
+    ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent);
 
 private:
+    struct Page {
+        QString id;
+        QTreeWidget* table = nullptr;
+        QPushButton *add = nullptr, *remove = nullptr, *edit = nullptr, *disk = nullptr, *revert = nullptr, *regenerate = nullptr;
+        QAction* resize = nullptr;
+        std::vector<proxmox::Item> items;
+    };
+    struct Slot { // a new drive's bus and number
+        QWidget* widget;
+        QComboBox* bus;
+        QSpinBox* number;
+        QString key() const;
+    };
+    void addPage(const QString& id, const QString& title, const char* icon);
+    Page& page() { return pages_[size_t(currentPage())]; }
+    int currentPage() const;
+    const proxmox::Item* itemOf(const Page& p) const;
     void load();
     void fill();
-    const proxmox::ConfigRow* selected() const;
     void updateButtons();
     void edit();
-    void editText(const proxmox::ConfigRow& row);
-    void editNet(const proxmox::ConfigRow* row); // null: a new one
+    void remove();
+    void revert();
+
     void editMemory();
     void editProcessors();
-    void editDisk(const proxmox::ConfigRow& row);
-    void editCd(const proxmox::ConfigRow& row);
-    void editMount(const proxmox::ConfigRow& row);
-    void editUsb(const proxmox::ConfigRow* row);
-    void editPci(const proxmox::ConfigRow* row);
-    void editSerial(const proxmox::ConfigRow* row);
+    void editDisk(const QString& key); // empty: a new one; unusedN: attach it
+    void editCd(const QString& key);   // empty: a new drive
+    void addCloudInit();
+    void editNet(const QString& key); // empty: a new one
+    void editIpConfig(const QString& key);
+    void editUsb(const QString& key);
+    void editPci(const QString& key);
+    void editSerial(const QString& key);
     void editAudio();
     void editRng();
+    void addStateDisk(bool tpm);        // the EFI disk or the TPM state
+    void editMount(const QString& key); // a container's; empty: a new one
     void editDisplay();
     void editMachine();
     void editStartup();
@@ -43,38 +72,44 @@ private:
     void editAgent();
     void editSpice();
     void editFeatures();
-    void editNumber(const proxmox::ConfigRow& row, int min, int max, int fallback);
-    void editChoice(const proxmox::ConfigRow& row, const QList<std::pair<QString, QString>>& items); // the first is the default
-    QList<std::pair<QString, QString>> choices(const QString& key) const;
-    void addStateDisk(bool tpm); // the EFI disk or the TPM state
-    void attach(const proxmox::ConfigRow& row);
-    void addDisk();
-    void addCd();
+    void editSmbios();
+    void editDns();
+    void editSshKeys();
+    void editPassword();
+    void editBool(const QString& key);
+    void editNumber(const QString& key, int min, int max, int fallback);
+    void editChoice(const QString& key);
+    void editText(const QString& key);
     void resizeDisk();
-    void remove();
-    void revert();
+    void moveDisk();
+    void regenerate();
+
+    Slot slot(proxmox::form::Window& window, const QStringList& buses, const QString& bus);
+    std::vector<proxmox::GridRow> isosOn(const QString& storage) const;
+    QString cloudInitDrive() const; // its key
+    QList<std::pair<QString, QString>> choices(const QString& key) const;
+    const proxmox::ConfigRow* rowOf(const QString& key) const;
     QString valueOf(const QString& key) const;                 // with what waits for the next start; empty if not set
     void save(const QList<std::pair<QString, QString>>& keys); // those changed; an empty value: its default
-    QComboBox* storageBox() const;
-    proxmox::Node host() const;
-    void change(QUrlQuery form); // a VM's as a task, a container's at once
-    void call(const QByteArray& method, const QString& rest, QUrlQuery form, bool task);
+    void change(QUrlQuery form);                               // a VM's as a task, a container's at once
+    void call(const QByteArray& method, const QString& rest, QUrlQuery form, bool task, bool guarded = true); // guarded: refused if changed meanwhile
     void busy(const QString& text);
     void warn(const QString& text);
-    QString title(const proxmox::ConfigRow& row) const;
-    QString shown(const proxmox::ConfigRow& row) const;
+    QString title(const QString& key) const;
+    QString shown(const proxmox::Item& item) const;
+    proxmox::Node host() const;
 
     QPointer<ProxmoxClient> client_;
     proxmox::Guest guest_;
-    bool options_, container_;
-    std::vector<proxmox::ConfigRow> all_, rows_;
+    bool container_;
+    std::vector<proxmox::ConfigRow> all_;
     QString digest_;
     QStringList bridges_;
-    std::vector<proxmox::Storage> storages_;
-    QStringList isos_;
-    std::vector<proxmox::HostDevice> usb_, pci_;
-    bool listsLoaded_ = false, working_ = false;
-    QTreeWidget* table_;
+    std::vector<proxmox::Storage> storages_, isoStorages_;
+    std::vector<proxmox::GridRow> isos_, usb_, usbPorts_, pci_, cpus_, machines_;
+    bool working_ = false;
+    std::vector<Page> pages_;
+    QListWidget* rail_;
+    QStackedWidget* stack_;
     QLabel* note_;
-    QPushButton *add_ = nullptr, *edit_, *resize_ = nullptr, *remove_ = nullptr, *revert_;
 };
