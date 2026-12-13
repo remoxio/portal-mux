@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <cmath>
 #include <tuple>
 
 namespace proxmox {
@@ -459,6 +460,64 @@ std::vector<GridRow> isoImages(const QByteArray& json)
         out.push_back({volid, {volid.section(QLatin1Char('/'), -1), humanSize(o.value(QLatin1String("size")).toVariant().toLongLong())}});
     }
     std::sort(out.begin(), out.end(), [](const GridRow& a, const GridRow& b) { return a.columns[0].compare(b.columns[0], Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
+Rrd parseRrd(const QByteArray& json)
+{
+    Rrd out;
+    const QJsonArray samples = data(json, nullptr).toArray();
+    for (const QJsonValue& v : samples) {
+        const QJsonObject o = v.toObject();
+        const size_t i = out.times.size();
+        out.times.push_back(o.value(QLatin1String("time")).toVariant().toLongLong());
+        for (auto f = o.begin(); f != o.end(); ++f) {
+            if (f.key() == QLatin1String("time")) continue;
+            std::vector<double>& values = out.values[f.key()];
+            values.resize(i, std::nan(""));
+            values.push_back(f.value().toDouble(std::nan("")));
+        }
+        for (std::vector<double>& values : out.values) values.resize(i + 1, std::nan(""));
+    }
+    return out;
+}
+
+QStringList guestAddresses(const QByteArray& json)
+{
+    QJsonValue d = data(json, nullptr);
+    if (d.isObject()) d = d.toObject().value(QLatin1String("result")); // the guest agent's answer
+    QStringList out;
+    auto add = [&out](QString ip) {
+        ip = ip.section(QLatin1Char('/'), 0, 0);
+        if (ip.isEmpty() || ip.startsWith(QLatin1String("127.")) || ip == QLatin1String("::1") || ip.startsWith(QLatin1String("fe80:"), Qt::CaseInsensitive)) return;
+        if (!out.contains(ip)) out << ip;
+    };
+    for (const QJsonValue& v : d.toArray()) {
+        const QJsonObject o = v.toObject();
+        for (const QJsonValue& a : o.value(QLatin1String("ip-addresses")).toArray()) add(a.toObject().value(QLatin1String("ip-address")).toString());
+        add(o.value(QLatin1String("inet")).toString()); // a container's
+        add(o.value(QLatin1String("inet6")).toString());
+    }
+    return out;
+}
+
+std::vector<Backup> parseBackups(const QByteArray& json)
+{
+    std::vector<Backup> out;
+    for (const QJsonValue& v : data(json, nullptr).toArray()) {
+        const QJsonObject o = v.toObject();
+        Backup b;
+        b.volid = o.value(QLatin1String("volid")).toString();
+        b.notes = o.value(QLatin1String("notes")).toString();
+        b.format = o.value(QLatin1String("format")).toString();
+        b.ctime = o.value(QLatin1String("ctime")).toVariant().toLongLong();
+        b.size = o.value(QLatin1String("size")).toVariant().toLongLong();
+        b.isProtected = o.value(QLatin1String("protected")).toVariant().toBool();
+        b.encrypted = !o.value(QLatin1String("encrypted")).toString().isEmpty();
+        b.verified = o.value(QLatin1String("verification")).toObject().value(QLatin1String("state")).toString();
+        out.push_back(std::move(b));
+    }
+    std::sort(out.begin(), out.end(), [](const Backup& a, const Backup& b) { return a.ctime > b.ctime; });
     return out;
 }
 

@@ -48,9 +48,9 @@ void editSnapshots(ProxmoxClient* client, const Guest& guest, QWidget* parent)
     dialog->open();
 }
 
-void editConfig(ProxmoxClient* client, const Guest& guest, QWidget* parent)
+void editConfig(ProxmoxClient* client, const Guest& guest, QWidget* parent, const QString& page)
 {
-    auto* dialog = new ProxmoxConfigDialog(client, guest, parent);
+    auto* dialog = new ProxmoxConfigDialog(client, guest, page, parent);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();
 }

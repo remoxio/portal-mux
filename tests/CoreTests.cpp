@@ -29,6 +29,7 @@
 #include <QTemporaryDir>
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -634,6 +635,21 @@ static void proxmoxTests()
     const auto machines = proxmox::machineVersions(R"({"data":[{"id":"pc-q35-9.2+pve1","type":"q35","version":"9.2+pve1","changes":"x"}]})");
     assert(machines.size() == 1 && machines[0].value == "pc-q35-9.2+pve1" && machines[0].columns == QStringList({"9.2+pve1", "q35", "x"}));
     assert(proxmox::humanSize(8ll << 30) == "8.00 GiB" && proxmox::humanSize(512) == "512 B");
+    {
+        const auto rrd = proxmox::parseRrd(R"({"data":[{"time":60,"cpu":0.5},{"time":120,"cpu":0.25,"mem":1024},{"time":180}]})");
+        assert(rrd.times.size() == 3 && rrd.times[2] == 180);
+        assert(rrd.values["cpu"].size() == 3 && rrd.values["cpu"][1] == 0.25 && std::isnan(rrd.values["cpu"][2]));
+        assert(rrd.values["mem"].size() == 3 && std::isnan(rrd.values["mem"][0]) && rrd.values["mem"][1] == 1024);
+        const QStringList ips = proxmox::guestAddresses(R"({"data":{"result":[{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1"},{"ip-address":"::1"}]},)"
+                                                        R"({"name":"eth0","ip-addresses":[{"ip-address":"192.168.1.100"},{"ip-address":"fe80::1"},{"ip-address":"2001:db8::5"}]}]}})");
+        assert(ips == QStringList({"192.168.1.100", "2001:db8::5"}));
+        assert(proxmox::guestAddresses(R"({"data":[{"name":"lo","inet":"127.0.0.1/8"},{"name":"eth0","inet":"10.0.0.5/24","inet6":"fe80::2/64"}]})") ==
+               QStringList({"10.0.0.5"}));
+        const auto backups = proxmox::parseBackups(R"({"data":[{"volid":"local:backup/a.vma.zst","ctime":100,"size":5,"format":"vma.zst"},)"
+                                                   R"({"volid":"local:backup/b.vma.zst","ctime":200,"protected":1,"notes":"n","verification":{"state":"ok"}}]})");
+        assert(backups.size() == 2 && backups[0].volid == "local:backup/b.vma.zst" && backups[0].isProtected && backups[0].notes == "n");
+        assert(backups[0].verified == "ok" && !backups[1].isProtected && backups[1].size == 5);
+    }
     const auto ctRows = proxmox::configRows(R"({"data":[{"key":"rootfs","value":"local:8"},{"key":"mp0","value":"local:1,mp=/a"},
         {"key":"hostname","value":"c"},{"key":"swap","value":512},{"key":"memory","value":1024},{"key":"net0","value":"name=eth0"}]})", nullptr);
     assert(ids(proxmox::pageItems(ctRows, true, "resources")) == "memory swap cores rootfs mp0" && proxmox::isDisk(ctRows[1]));

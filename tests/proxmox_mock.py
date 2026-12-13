@@ -70,7 +70,19 @@ KEY = re.compile(r"(name|hostname|description|onboot|startup|ostype|boot|tablet|
                  r"features|arch|spice_enhancements|vmstatestorage|audio0|rng0|(ide|sata|scsi|virtio|net|usb|hostpci|serial|unused|mp|ipconfig)\d+|"
                  r"rootfs|efidisk0|tpmstate0|ciuser|cipassword|searchdomain|nameserver|sshkeys|ciupgrade|citype|cicustom|smbios1|startdate|vmgenid)")
 BRIDGES = ["vmbr0", "vmbr1"]
-STORAGES = [dict(storage="local", type="dir", content="iso,vztmpl,images", avail=80 << 30), dict(storage="local-lvm", type="lvmthin", content="images,rootdir", avail=200 << 30)]
+STORAGES = [dict(storage="local", type="dir", content="iso,vztmpl,images,backup", avail=80 << 30, total=100 << 30),
+            dict(storage="local-lvm", type="lvmthin", content="images,rootdir", avail=200 << 30, total=400 << 30),
+            dict(storage="pbs", type="pbs", content="backup", avail=2 << 40, total=4 << 40)]
+BACKUPS = {  # storage: its backups
+    "local": [dict(volid="local:backup/vzdump-qemu-100-2026_12_01-02_00_00.vma.zst", vmid=100, ctime=int(time.time()) - 12 * 86400, size=21 << 30,
+                   format="vma.zst", notes="win11, before the update", protected=1),
+              dict(volid="local:backup/vzdump-qemu-100-2026_12_08-02_00_00.vma.zst", vmid=100, ctime=int(time.time()) - 5 * 86400, size=22 << 30,
+                   format="vma.zst", notes="win11"),
+              dict(volid="local:backup/vzdump-lxc-200-2026_12_08-02_10_00.tar.zst", vmid=200, ctime=int(time.time()) - 5 * 86400, size=310 << 20,
+                   format="tar.zst", notes="nginx")],
+    "pbs": [dict(volid="pbs:backup/vm/100/2026-12-12T02:00:00Z", vmid=100, ctime=int(time.time()) - 86400, size=64 << 30, format="pbs-vm",
+                 notes="win11", encrypted="", verification={"state": "ok", "upid": "UPID:pve1:x"})],
+}
 SNAPSHOTS = {100: [dict(name="before-update", snaptime=int(time.time()) - 86400, vmstate=0, description="Clean install")]}
 CURRENT = {100: "before-update"}
 ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
@@ -154,6 +166,27 @@ def update(vmid, g, form):
         del config[k]  # attached again
     print("config:", vmid, "set", form, "delete", deletes, "revert", reverts, flush=True)
     return None
+
+
+def rrd(vmid, timeframe, maximum):
+    step = {"hour": 60, "day": 1800, "week": 10800, "month": 43200, "year": 604800}.get(timeframe, 60)
+    rng, now = random.Random(vmid * 7 + step), int(time.time()) // step * step
+    out, cpu, mem = [], 0.1, 0.4
+    for i in range(70):
+        cpu = min(1, max(0, cpu + rng.uniform(-0.05, 0.05)))
+        mem = min(0.95, max(0.1, mem + rng.uniform(-0.03, 0.03)))
+        sample = dict(time=now - (69 - i) * step, maxcpu=4, maxmem=4 << 30)
+        if i > 5:  # older samples empty, as before it was created
+            k = 1.5 if maximum else 1
+            sample.update(cpu=cpu * k, mem=mem * (4 << 30), memhost=mem * (4 << 30) * 1.1, netin=rng.uniform(1e3, 5e5) * k, netout=rng.uniform(1e3, 2e5) * k,
+                          diskread=rng.uniform(0, 2e7) * k, diskwrite=rng.uniform(0, 5e6) * k, pressurecpusome=cpu * 0.05, pressurecpufull=0,
+                          pressureiosome=rng.uniform(0, 0.02), pressureiofull=0, pressurememorysome=0, pressurememoryfull=0)
+        out.append(sample)
+    return out
+
+
+def guest_config_text(vmid):
+    return "".join(f"{k}: {v}\n" for k, v in CONFIGS.get(vmid, {}).items() if k != "description") + "#qmdump#map:scsi0:drive-scsi0:local-lvm:raw:\n"
 
 
 def task(node, vmid, kind, exitstatus="OK"):
@@ -241,7 +274,15 @@ class Api(http.server.BaseHTTPRequestHandler):
                 g = GUESTS.get(int(parts[6]))
                 if not g or g["node"] != parts[4] or g["type"] != parts[5]:
                     return self.reply(500, message="does not exist\n")
-                status = {"status": g["status"], "vmid": int(parts[6]), "name": g["name"], "qmpstatus": g["status"]}
+                running = g["status"] == "running"
+                status = {"status": g["status"], "vmid": int(parts[6]), "name": g["name"], "qmpstatus": g.get("qmp", g["status"]), "cpus": 4,
+                          "cpu": random.uniform(0.02, 0.3) if running else 0, "mem": (1536 << 20) if running else 0, "maxmem": 4 << 30,
+                          "disk": (3 << 30) if g["type"] == "lxc" and running else 0, "maxdisk": 32 << 30, "uptime": int(time.time() - STARTED) + 93784 if running else 0,
+                          "ha": {"managed": 0}, "agent": 1 if str(CONFIGS.get(int(parts[6]), {}).get("agent", "0")).startswith("1") else 0}
+                if g["type"] == "qemu":
+                    status["memhost"] = (1700 << 20) if running else 0
+                else:
+                    status.update(swap=(12 << 20) if running else 0, maxswap=512 << 20)
                 if g.get("spice"):
                     status["spice"] = 1
                 return self.reply(200, status)
@@ -254,7 +295,7 @@ class Api(http.server.BaseHTTPRequestHandler):
             content = dict(urllib.parse.parse_qsl(url.query)).get("content", "iso")
             if content == "iso":
                 return self.reply(200, [{"storage": name, "content": "iso", "enabled": 1, "active": 1} for name in ISOS])
-            return self.reply(200, [dict(s, enabled=1, active=1) for s in STORAGES if content in s["content"].split(",")])
+            return self.reply(200, [dict(s, enabled=1, active=1) for s in STORAGES if content in s["content"].split(",")])  # shortcut: one list for both nodes
         if len(parts) == 7 and parts[3] == "nodes" and parts[5:] == ["hardware", "usb"]:
             return self.reply(200, [dict(busnum=1, devnum=1, **{"class": 9}, vendid="1d6b", prodid="0002", product="xHCI Host Controller"),
                                     dict(busnum=1, devnum=2, **{"class": 0}, vendid="046d", prodid="c52b", manufacturer="Logitech", product="USB Receiver")])
@@ -271,7 +312,35 @@ class Api(http.server.BaseHTTPRequestHandler):
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "network":
             return self.reply(200, [{"iface": b, "type": "bridge", "active": 1} for b in BRIDGES])
         if len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
+            q = dict(urllib.parse.parse_qsl(url.query))
+            if q.get("content") == "backup":
+                with lock:
+                    return self.reply(200, [dict(b, content="backup") for b in BACKUPS.get(parts[6], []) if not q.get("vmid") or str(b["vmid"]) == q["vmid"]])
             return self.reply(200, [{"volid": v, "content": "iso", "format": "iso", "size": 1 << 30} for v in ISOS.get(parts[6], [])])
+        if len(parts) == 7 and parts[3] == "nodes" and parts[5:] == ["vzdump", "extractconfig"]:
+            volid = dict(urllib.parse.parse_qsl(url.query)).get("volume", "")
+            with lock:
+                b = next((b for bs in BACKUPS.values() for b in bs if b["volid"] == volid), None)
+                if not b:
+                    return self.reply(500, message=f"volume '{volid}' does not exist\n")
+                return self.reply(200, guest_config_text(b["vmid"]))
+        if len(parts) == 8 and parts[3] == "nodes" and parts[7] == "rrddata":
+            q = dict(urllib.parse.parse_qsl(url.query))
+            return self.reply(200, rrd(int(parts[6]), q.get("timeframe"), q.get("cf") == "MAX"))
+        if parts[3:4] == ["nodes"] and parts[7:] in (["agent", "network-get-interfaces"], ["interfaces"]):
+            with lock:
+                g = GUESTS.get(int(parts[6]))
+                if not g or g["status"] != "running":
+                    return self.reply(500, message=f"VM {parts[6]} is not running\n")
+                if parts[7] == "interfaces":
+                    return self.reply(200, [{"name": "lo", "inet": "127.0.0.1/8", "inet6": "::1/128"},
+                                            {"name": "eth0", "hwaddr": "bc:24:11:00:02:00", "inet": "192.168.1.200/24", "inet6": "fe80::be24:11ff:fe00:200/64"}])
+                if not str(CONFIGS.get(int(parts[6]), {}).get("agent", "0")).startswith("1"):
+                    return self.reply(500, message="No QEMU guest agent configured\n")
+                return self.reply(200, {"result": [{"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1", "ip-address-type": "ipv4", "prefix": 8}]},
+                                                   {"name": "Ethernet", "hardware-address": "bc:24:11:00:01:00", "ip-addresses": [
+                                                       {"ip-address": "192.168.1.100", "ip-address-type": "ipv4", "prefix": 24},
+                                                       {"ip-address": "fe80::1c2b:3a4d:5e6f:7081", "ip-address-type": "ipv6", "prefix": 64}]}]})
         if len(parts) == 8 and parts[3] == "nodes" and parts[7] in ("config", "pending", "snapshot"):
             with lock:
                 vmid = int(parts[6])
@@ -426,6 +495,41 @@ class Api(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"username": "root@pam", "ticket": TICKET, "CSRFPreventionToken": CSRF})
         if not self.auth(True):
             return
+        if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "vzdump":
+            with lock:
+                vmid, storage = int(form.get("vmid", 0)), form.get("storage", "")
+                g = GUESTS.get(vmid)
+                if not g or g["node"] != parts[4]:
+                    return self.reply(500, message=f"guest {vmid} does not exist on node {parts[4]}\n")
+                if storage not in BACKUPS and not any(s["storage"] == storage and "backup" in s["content"] for s in STORAGES):
+                    return self.reply(500, message=f"storage '{storage}' does not exist\n")
+                stamp = time.strftime("%Y_%m_%d-%H_%M_%S")
+                kind = "qemu" if g["type"] == "qemu" else "lxc"
+                ext = {"0": "", "lzo": ".lzo", "gzip": ".gz", "zstd": ".zst"}.get(form.get("compress", "0"), "")
+                volid = f"pbs:backup/{'vm' if kind == 'qemu' else 'ct'}/{vmid}/{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}" if storage == "pbs" \
+                    else f"{storage}:backup/vzdump-{kind}-{vmid}-{stamp}.{'vma' if kind == 'qemu' else 'tar'}{ext}"
+                notes = form.get("notes-template", "").replace("{{guestname}}", g["name"]).replace("{{vmid}}", str(vmid)).replace("{{node}}", g["node"])
+                BACKUPS.setdefault(storage, []).append(dict(volid=volid, vmid=vmid, ctime=int(time.time()), size=random.randint(1 << 30, 9 << 30),
+                                                            format="pbs-vm" if storage == "pbs" else ("vma" if kind == "qemu" else "tar") + ext, notes=notes,
+                                                            **({"protected": 1} if form.get("protected") == "1" else {})))
+                print("vzdump:", vmid, storage, "mode", form.get("mode"), "compress", form.get("compress"), "remove", form.get("remove"),
+                      "protected", form.get("protected", "0"), "notes", repr(notes), flush=True)
+                return self.reply(200, task(parts[4], vmid, "vzdump"))
+        if len(parts) == 6 and parts[3] == "nodes" and parts[5] in ("qemu", "lxc") and (form.get("archive") or form.get("restore") == "1"):
+            with lock:
+                vmid, kind = int(form.get("vmid", 0)), parts[5]
+                volid = form.get("archive") or form.get("ostemplate", "")
+                g = GUESTS.get(vmid)
+                if not any(b["volid"] == volid for bs in BACKUPS.values() for b in bs):
+                    return self.reply(500, message=f"volume '{volid}' does not exist\n")
+                if g and form.get("force") != "1":
+                    return self.reply(500, message=f"unable to restore VM {vmid} - VM {vmid} already exists on node '{g['node']}'\n")
+                if g and g["status"] == "running":
+                    return self.reply(500, message=f"unable to restore VM {vmid} - VM is running\n")
+                print("restore:", kind, vmid, volid, {k: v for k, v in form.items() if k not in ("vmid", "archive", "ostemplate")}, flush=True)
+                if form.get("start") == "1" and g:
+                    g["status"] = "running"
+                return self.reply(200, task(parts[4], vmid, "qmrestore" if kind == "qemu" else "vzrestore"))
         if len(parts) >= 8 and parts[3] == "nodes":
             node, kind, vmid = parts[4], parts[5], int(parts[6])
             with lock:
@@ -520,6 +624,18 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
+        if len(parts) >= 9 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
+            volid = urllib.parse.unquote("/".join(parts[8:]))
+            with lock:
+                b = next((b for b in BACKUPS.get(parts[6], []) if b["volid"] == volid), None)
+                if not b:
+                    return self.reply(500, message=f"volume '{volid}' does not exist\n")
+                if "notes" in form:
+                    b["notes"] = form["notes"]
+                if "protected" in form:
+                    b["protected"] = int(form["protected"])
+                print("content:", volid, form, flush=True)
+                return self.reply(200, None)
         if len(parts) != 8 or parts[3] != "nodes" or parts[7] not in ("config", "resize", "cloudinit"):
             return self.reply(501, reason=f"Method 'PUT {self.path}' not implemented")
         with lock:
@@ -555,6 +671,18 @@ class Api(http.server.BaseHTTPRequestHandler):
         parts = self.path.split("/")
         if not self.auth(True):
             return
+        if len(parts) >= 9 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
+            volid = urllib.parse.unquote("/".join(parts[8:]))
+            with lock:
+                backups = BACKUPS.get(parts[6], [])
+                b = next((b for b in backups if b["volid"] == volid), None)
+                if not b:
+                    return self.reply(500, message=f"volume '{volid}' does not exist\n")
+                if b.get("protected"):
+                    return self.reply(500, message="can't delete protected backup\n")
+                backups.remove(b)
+                print("content: delete", volid, flush=True)
+                return self.reply(200, task(parts[4], b["vmid"], "imgdel"))
         if len(parts) != 9 or parts[3] != "nodes" or parts[7] != "snapshot":
             return self.reply(501, reason=f"Method 'DELETE {self.path}' not implemented")
         with lock:

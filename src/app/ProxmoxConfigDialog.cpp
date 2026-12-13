@@ -2,8 +2,10 @@
 #include "app/Icons.h"
 #include "app/PageRail.h"
 #include "app/Prompts.h"
+#include "app/ProxmoxBackups.h"
 #include "app/ProxmoxClient.h"
 #include "app/ProxmoxForm.h"
+#include "app/ProxmoxSummary.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -156,13 +158,16 @@ IpFields ipFields(Window& w, const Props& p, Window::Column v4, Window::Column v
 
 QString ProxmoxConfigDialog::Slot::key() const { return bus->currentData().toString() + QString::number(number->value()); }
 
-ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent)
+ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, const QString& start, QWidget* parent)
     : QDialog(parent), client_(client), guest_(std::move(guest)), container_(guest_.type == "lxc")
 {
     const QString name = QString::fromStdString(guest_.name), node = QString::fromStdString(guest_.node);
     setWindowTitle((container_ ? tr("Container %1 (%2) on %3") : tr("Virtual machine %1 (%2) on %3")).arg(guest_.vmid).arg(name, node));
     rail_ = new QListWidget;
     stack_ = new QStackedWidget;
+    summary_ = new ProxmoxSummary(client, guest_);
+    connect(summary_, &ProxmoxSummary::editNotes, this, [this] { editText(QStringLiteral("description")); });
+    addWidgetPage(QStringLiteral("summary"), tr("Summary"), "info", summary_);
     if (container_) {
         addPage(QStringLiteral("resources"), tr("Resources"), "cpu");
         addPage(QStringLiteral("network"), tr("Network"), "network");
@@ -172,11 +177,13 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
         addPage(QStringLiteral("cloudinit"), tr("Cloud-Init"), "cloud");
     }
     addPage(QStringLiteral("options"), tr("Options"), "settings");
+    addWidgetPage(QStringLiteral("backup"), tr("Backup"), "archive", new ProxmoxBackups(client, guest_));
     connect(rail_, &QListWidget::currentRowChanged, this, [this](int row) {
         stack_->setCurrentIndex(row);
+        note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
         updateButtons();
     });
-    rail_->setCurrentRow(0);
+    const qsizetype first = railIds_.indexOf(start);
     note_ = new QLabel;
     note_->setWordWrap(true);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
@@ -192,6 +199,7 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
     layout->addLayout(body, 1);
     layout->addWidget(buttons);
     resize(1000, 640);
+    rail_->setCurrentRow(first >= 0 ? int(first) : 1);
 
     // what the edit windows offer; a login without the right to see them gets none
     const QPointer<ProxmoxConfigDialog> self = this;
@@ -225,12 +233,21 @@ ProxmoxConfigDialog::ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest g
     load();
 }
 
+void ProxmoxConfigDialog::addWidgetPage(const QString& id, const QString& title, const char* icon, QWidget* widget)
+{
+    new QListWidgetItem(icons::lucide(icon), title, rail_);
+    railIds_ << id;
+    stack_->addWidget(widget);
+}
+
 void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const char* icon)
 {
     new QListWidgetItem(icons::lucide(icon), title, rail_);
+    railIds_ << id;
     Page p;
     p.id = id;
     auto* widget = new QWidget;
+    p.widget = widget;
     auto* layout = new QVBoxLayout(widget);
     layout->setContentsMargins(0, 0, 0, 0);
     auto* bar = new QHBoxLayout;
@@ -304,7 +321,12 @@ void ProxmoxConfigDialog::addPage(const QString& id, const QString& title, const
     pages_.push_back(std::move(p));
 }
 
-int ProxmoxConfigDialog::currentPage() const { return std::max(0, stack_->currentIndex()); }
+ProxmoxConfigDialog::Page& ProxmoxConfigDialog::page()
+{
+    for (Page& p : pages_)
+        if (p.widget == stack_->currentWidget()) return p;
+    return pages_.front(); // shortcut: only the settings pages' buttons ask for it
+}
 
 const Item* ProxmoxConfigDialog::itemOf(const Page& p) const
 {
@@ -367,6 +389,7 @@ void ProxmoxConfigDialog::fill()
         p.table->resizeColumnToContents(0);
         p.table->setColumnWidth(0, p.table->columnWidth(0) + 24);
     }
+    summary_->setConfig(valueOf(QStringLiteral("description")), valueOf(QStringLiteral("unprivileged")) == QLatin1String("1"));
     note_->setText(waits ? tr("Orange: waits for its next start.") : QString());
     note_->setVisible(waits);
     working_ = false;

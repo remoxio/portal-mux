@@ -6,6 +6,7 @@
 #include <QPointer>
 
 class ProxmoxClient;
+class ProxmoxSummary;
 class QAction;
 class QComboBox;
 class QLabel;
@@ -23,11 +24,13 @@ class Window;
 class ProxmoxConfigDialog : public QDialog {
     Q_OBJECT
 public:
-    ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent);
+    // start: the page shown first, as "summary", "hardware" or "backup"; empty: its settings
+    ProxmoxConfigDialog(ProxmoxClient* client, proxmox::Guest guest, const QString& start, QWidget* parent);
 
 private:
     struct Page {
         QString id;
+        QWidget* widget = nullptr;
         QTreeWidget* table = nullptr;
         QPushButton *add = nullptr, *remove = nullptr, *edit = nullptr, *disk = nullptr, *revert = nullptr, *regenerate = nullptr;
         QAction* resize = nullptr;
@@ -40,8 +43,8 @@ private:
         QString key() const;
     };
     void addPage(const QString& id, const QString& title, const char* icon);
-    Page& page() { return pages_[size_t(currentPage())]; }
-    int currentPage() const;
+    void addWidgetPage(const QString& id, const QString& title, const char* icon, QWidget* widget);
+    Page& page();
     const proxmox::Item* itemOf(const Page& p) const;
     void load();
     void fill();
@@ -109,6 +112,8 @@ private:
     std::vector<proxmox::GridRow> isos_, usb_, usbPorts_, pci_, cpus_, machines_;
     bool working_ = false;
     std::vector<Page> pages_;
+    QStringList railIds_;
+    ProxmoxSummary* summary_ = nullptr;
     QListWidget* rail_;
     QStackedWidget* stack_;
     QLabel* note_;

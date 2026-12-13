@@ -150,7 +150,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         return s;
     };
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
-             {a.console, a.settings, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot, separator(), a.stop, a.reset},
+             {a.console, a.summary, a.settings, a.backup, a.snapshots, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot, separator(), a.stop, a.reset},
              {web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedGuest()) return actions_.console->trigger();
@@ -199,8 +199,12 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.reset = make("rotate-ccw", tr("R&eset"), control("reset"));
     a.suspend = make("pause", tr("&Pause"), control("suspend"));
     a.resume = make("play", tr("Res&ume"), control("resume"));
+    a.summary = make("info", tr("Su&mmary…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, this, QStringLiteral("summary")); });
+    a.summary->setToolTip(tr("Its status, notes and graphs"));
     a.settings = make("settings", tr("Se&ttings…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, this); });
     a.settings->setToolTip(tr("Its hardware, options and the rest, as the web interface's"));
+    a.backup = make("archive", tr("&Backup…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editConfig(client, g, this, QStringLiteral("backup")); });
+    a.backup->setToolTip(tr("Its backups: back it up now, restore one"));
     a.snapshots = make("rotate-ccw-clock", tr("S&napshots…"), [this](ProxmoxClient* client, const Guest& g) { proxmox::editSnapshots(client, g, this); });
     a.snapshots->setToolTip(tr("Take one, go back to one, delete them"));
     return a;
@@ -544,7 +548,7 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.reset->setEnabled(vm && running);
     a.suspend->setEnabled(running);
     a.resume->setEnabled(g && !stopped && !g->isTemplate); // paused shows as running
-    a.settings->setEnabled(g.has_value());
+    for (QAction* x : {a.summary, a.settings, a.backup}) x->setEnabled(g.has_value());
     a.snapshots->setEnabled(g && !g->isTemplate);
 }
 

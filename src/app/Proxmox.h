@@ -4,6 +4,7 @@
 #include "core/Connection.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <QString>
 #include <QUrlQuery>
 
@@ -109,5 +110,21 @@ std::vector<GridRow> pciDevices(const QByteArray& json);             // GET /nod
 std::vector<GridRow> cpuModels(const QByteArray& json);              // GET /nodes/{node}/capabilities/qemu/cpu: model, vendor
 std::vector<GridRow> machineVersions(const QByteArray& json);        // …/capabilities/qemu/machines: version, type, changes
 std::vector<GridRow> isoImages(const QByteArray& json);              // GET …/storage/{storage}/content?content=iso: name, size
+
+// GET …/rrddata: each field's values, NaN where a sample has none
+struct Rrd {
+    std::vector<qint64> times;
+    QHash<QString, std::vector<double>> values;
+};
+Rrd parseRrd(const QByteArray& json);
+// GET …/qemu/{vmid}/agent/network-get-interfaces or …/lxc/{vmid}/interfaces: without loopback and link-local ones
+QStringList guestAddresses(const QByteArray& json);
+// GET …/storage/{storage}/content?content=backup
+struct Backup {
+    QString volid, notes, format, verified;
+    qint64 ctime = 0, size = 0;
+    bool isProtected = false, encrypted = false;
+};
+std::vector<Backup> parseBackups(const QByteArray& json); // newest first
 
 } // namespace proxmox
