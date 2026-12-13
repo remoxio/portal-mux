@@ -49,7 +49,7 @@ static QString guestState(const Guest& g)
 {
     if (g.isTemplate) return ProxmoxView::tr("Template");
     if (g.status == "running") return ProxmoxView::tr("Running");
-    if (g.status == "stopped") return ProxmoxView::tr("Stopped");
+    if (g.status == "stopped") return g.lock == "suspended" ? ProxmoxView::tr("Hibernated") : ProxmoxView::tr("Stopped");
     if (g.status == "paused") return ProxmoxView::tr("Paused");
     if (g.status == "suspended") return ProxmoxView::tr("Suspended");
     if (g.status == "prelaunch") return ProxmoxView::tr("Starting");
@@ -159,10 +159,18 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::createCt(c, selectedNode(), this, report);
     });
     createCt_->setToolTip(tr("A new container on this node, from a template"));
+    upload_ = make("upload", tr("&Upload…"), [this, report] {
+        if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::uploadToStorage(c, selectedNode(), this, report);
+    });
+    upload_->setToolTip(tr("An ISO image or container template from this computer, into one of the node's storages"));
+    download_ = make("download", tr("&Download from URL…"), [this, report] {
+        if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::downloadToStorage(c, selectedNode(), this, report);
+    });
+    download_->setToolTip(tr("The node fetches an ISO image or container template from the web into one of its storages"));
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
-             {a.console, a.settings, separator(), a.start, a.suspend, a.resume, separator(), a.shutdown, a.reboot,
+             {a.console, a.settings, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
-             {createVm_, createCt_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
+             {createVm_, createCt_, separator(), upload_, download_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedGuest()) return actions_.settings->trigger(); // its tab, on Summary; Console connects when its page is opened
         if (ProxmoxClient* c = selectedClient(); c && c->problem() != Problem::None) return fix(c);
@@ -210,6 +218,8 @@ ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& targ
     a.reset = make("rotate-ccw", tr("R&eset"), control("reset"));
     a.suspend = make("pause", tr("&Pause"), control("suspend"));
     a.resume = make("play", tr("Res&ume"), control("resume"));
+    a.hibernate = make("moon", tr("&Hibernate"), control("hibernate"));
+    a.hibernate->setToolTip(tr("Saves its memory to disk and stops it; Start resumes it"));
     a.settings = make("settings", tr("Se&ttings…"), [this](ProxmoxClient* client, const Guest& g) {
         emit settingsRequested(QString::fromStdString(client->server().id + "/" + g.key()));
     });
@@ -237,7 +247,7 @@ std::pair<ProxmoxClient*, std::optional<Guest>> ProxmoxView::find(const QString&
     return {*client, std::nullopt};
 }
 
-ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*)> makeConsole)
+ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*, const QString&)> makeConsole)
 {
     const auto [client, g] = find(key);
     if (!client || !g) return nullptr;
@@ -248,7 +258,7 @@ ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget
         if (c && !guest && c->problem() == Problem::None && !c->resources().guests.empty()) tab->deleteLater(); // it was removed
     });
     const Actions a = makeActions(tab, [this, key] { return find(key); });
-    tab->addActions({a.start, a.suspend, a.resume, a.shutdown, a.reboot, a.stop});
+    tab->addActions({a.start, a.suspend, a.resume, a.hibernate, a.shutdown, a.reboot, a.stop});
     auto update = [this, a, key] { updateActions(a, find(key).second); };
     connect(client, &ProxmoxClient::resourcesChanged, tab, update);
     update();
@@ -257,7 +267,7 @@ ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget
     return tab;
 }
 
-VmConsole* ProxmoxView::console(const QString& key)
+VmConsole* ProxmoxView::console(const QString& key, const QString& serial)
 {
     ProxmoxClient* client = find(key).first;
     if (!client) return nullptr;
@@ -273,7 +283,10 @@ VmConsole* ProxmoxView::console(const QString& key)
         if (!s.state.isEmpty()) s.state[0] = s.state[0].toUpper();
         const bool stopped = g->status == "stopped";
         s.startable = stopped && !g->isTemplate;
-        s.text = g->isTemplate ? tr("A template: it does not run.") : stopped ? tr("Stopped. The button starts it.") : s.state;
+        if (g->lock == "suspended" && stopped) s.state = tr("Hibernated");
+        s.text = g->isTemplate ? tr("A template: it does not run.")
+                 : stopped     ? (g->lock == "suspended" ? tr("Hibernated. The button resumes it.") : tr("Stopped. The button starts it."))
+                               : s.state;
         if (g->status == "running") s.display = QStringLiteral("running");
         return s;
     };
@@ -286,7 +299,7 @@ VmConsole* ProxmoxView::console(const QString& key)
             if (*self) (*self)->startFailed();
         });
     };
-    auto* console = new VmConsole(status, start, [this, key](VmConsole* c) { requestConsole(key, c); });
+    auto* console = new VmConsole(status, start, [this, key, serial](VmConsole* c) { requestConsole(key, c, serial); });
     *self = console;
     if (const auto g = find(key).second) console->setWindowTitle(QString::fromStdString(g->name));
     connect(client, &ProxmoxClient::resourcesChanged, console, &VmConsole::follow);
@@ -513,7 +526,7 @@ void ProxmoxView::rebuild()
                 auto* guest = new QTreeWidgetItem(node, {QStringLiteral("%1 %2").arg(g.vmid).arg(QString::fromStdString(g.name))});
                 guest->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(g.key()));
                 GuestRow row{g.type == "lxc" ? "box" : "monitor", running || paused,
-                             running ? "play" : paused ? "pause" : g.status == "prelaunch" ? "power" : nullptr,
+                             running ? "play" : paused ? "pause" : g.status == "prelaunch" ? "power" : g.lock == "suspended" ? "moon" : nullptr,
                              running ? green : orange, QString::fromStdString(g.name), QStringLiteral("%1 · %2").arg(g.vmid).arg(guestState(g)),
                              history(g.key())};
                 guest->setData(0, RowRole, QVariant::fromValue(row));
@@ -573,7 +586,7 @@ void ProxmoxView::updateActions()
     updateActions(actions_, selectedGuest());
     for (QAction* a : {edit_, remove_}) a->setEnabled(selectedClient());
     const bool healthy = selectedClient() && selectedClient()->problem() == Problem::None && !selectedNode().isEmpty();
-    for (QAction* a : {createVm_, createCt_}) a->setEnabled(healthy);
+    for (QAction* a : {createVm_, createCt_, upload_, download_}) a->setEnabled(healthy);
     web_->setEnabled(selectedClient() || clients_.size() == 1);
     refresh_->setEnabled(!clients_.empty());
 }
@@ -589,7 +602,8 @@ void ProxmoxView::updateActions(const Actions& a, const std::optional<Guest>& g)
     a.stop->setEnabled(g && !stopped && !g->isTemplate);
     a.reset->setEnabled(vm && running);
     a.suspend->setEnabled(running);
-    a.resume->setEnabled(g && !stopped && !g->isTemplate); // paused shows as running
+    a.resume->setEnabled(g && (g->status == "paused" || g->status == "suspended"));
+    a.hibernate->setEnabled(vm && running);
     a.settings->setEnabled(g.has_value());
     a.clone->setEnabled(g.has_value());
     a.toTemplate->setEnabled(stopped);
@@ -611,17 +625,18 @@ void ProxmoxView::act(ProxmoxClient* client, const Guest& guest, const QString& 
                               stop ? tr("&Stop") : tr("R&eset"), QStyle::SP_MessageBoxWarning))
             return;
     }
-    client->control(guest, action, [this, name = guest.name](const QString& error) {
+    const bool hibernate = action == QLatin1String("hibernate");
+    client->control(guest, hibernate ? QStringLiteral("suspend") : action, [this, name = guest.name](const QString& error) {
         emit message(tr("%1: %2").arg(QString::fromStdString(name), error));
-    });
+    }, hibernate ? QByteArray("todisk=1") : QByteArray());
 }
 
-void ProxmoxView::requestConsole(const QString& key, QWidget* replace)
+void ProxmoxView::requestConsole(const QString& key, QWidget* replace, const QString& serial)
 {
     const auto [client, g] = find(key);
     if (!client || !g || g->isTemplate) return;
-    Console console{client, *g, key, replace, replace != nullptr};
-    if (g->type == "lxc") return openTerminal(console);
+    Console console{client, *g, key, replace, replace != nullptr, serial};
+    if (g->type == "lxc" || !serial.isEmpty()) return openTerminal(console);
     client->checkSpice(*g, [this, console](bool spice) { spice ? openSpice(console) : openVnc(console); },
                           [this, console](const QString& message) { consoleFailed(console, message); });
 }
@@ -689,7 +704,7 @@ void ProxmoxView::openVnc(const Console& console)
 void ProxmoxView::openTerminal(const Console& console)
 {
     if (!console.client) return;
-    console.client->requestTerminal(console.guest, [this, console](const QByteArray& json) {
+    console.client->requestTerminal(console.guest, console.serial, [this, console](const QByteArray& json) {
         if (!console.client || (console.reconnect && !console.replace)) return;
         QString error;
         const auto ticket = proxmox::parseVncProxy(json, &error);

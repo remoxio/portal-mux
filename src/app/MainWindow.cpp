@@ -328,17 +328,24 @@ static DetachedWindow* activeDetached()
     return nullptr;
 }
 
+static QWidget* sessionOf(QWidget* page) // what holds the session's properties: a Proxmox guest tab's shown console
+{
+    if (auto* guest = qobject_cast<ProxmoxSettings*>(page)) return guest->shownConsole();
+    return page;
+}
+
+static RemoteView* viewOf(QWidget* page)
+{
+    QWidget* session = sessionOf(page);
+    return session ? session->findChild<RemoteView*>() : nullptr;
+}
+
 static TerminalView* terminalOf(QWidget* page) // the page, the split's current one, or the terminal in it
 {
+    page = sessionOf(page);
     if (auto* split = qobject_cast<SplitView*>(page)) page = split->current();
     if (auto* terminal = qobject_cast<TerminalView*>(page)) return terminal;
     return page ? page->findChild<TerminalView*>() : nullptr;
-}
-
-static QWidget* sessionOf(QWidget* page) // what holds the session's properties: a Proxmox guest tab's console
-{
-    if (qobject_cast<ProxmoxSettings*>(page)) return page->findChild<VmConsole*>();
-    return page;
 }
 
 static QString protocolOf(QWidget* page)
@@ -2731,10 +2738,11 @@ ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
         }
         return tab;
     }
-    ProxmoxSettings* tab = proxmox_->guestTab(key, [this, key](ProxmoxSettings* tab) -> QWidget* {
-        VmConsole* console = proxmox_->console(key);
+    ProxmoxSettings* tab = proxmox_->guestTab(key, [this, key](ProxmoxSettings*, const QString& serial) -> QWidget* {
+        VmConsole* console = proxmox_->console(key, serial);
         if (!console) return nullptr;
-        console->setProperty("protocol", key.section(QLatin1Char('/'), 2, 2) == QLatin1String("lxc") ? QStringLiteral("Terminal") : QStringLiteral("VNC"));
+        const bool terminal = key.section(QLatin1Char('/'), 2, 2) == QLatin1String("lxc") || !serial.isEmpty();
+        console->setProperty("protocol", terminal ? QStringLiteral("Terminal") : QStringLiteral("VNC"));
         connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // a removed guest's tab closes on its own
         connect(console, &VmConsole::changed, this, [this] {
             updateSessionActions();
@@ -2750,7 +2758,7 @@ ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
         updateSessionActions();
         updateStatusInfo();
         if (!tab->consoleShown()) return;
-        if (auto* view = tab->findChild<RemoteView*>()) view->setFocus();
+        if (RemoteView* view = viewOf(tab)) view->setFocus();
         else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
     });
     addSessionTab(tab, tab->name(), tab->windowTitle());
@@ -2993,7 +3001,7 @@ void MainWindow::updateStatusInfo()
 {
     QWidget* page = tabPage(); // the main window's tab, also while a detached window is active
     QString size, scale, fps, mode;
-    if (RemoteView* view = page ? page->findChild<RemoteView*>() : nullptr) {
+    if (RemoteView* view = viewOf(page)) {
         const RemoteView::DisplayInfo d = view->displayInfo();
         if (d.size.isValid()) {
             size = QStringLiteral("%1×%2").arg(d.size.width()).arg(d.size.height());
@@ -3162,8 +3170,7 @@ QWidget* MainWindow::tabOf(QWidget* widget) const
 
 RemoteView* MainWindow::currentView() const
 {
-    QWidget* page = currentPage();
-    return page ? page->findChild<RemoteView*>() : nullptr;
+    return viewOf(currentPage());
 }
 
 void MainWindow::detachTab(int index)
@@ -3226,7 +3233,7 @@ QList<QAction*> MainWindow::sessionTools(QWidget* page) const
     if (qobject_cast<VmConsole*>(page) || guest) tools << page->actions() << nullptr; // its power buttons
     if (guest && !guest->consoleShown()) return tools << disconnectAction_; // closes its tab, the console too
     tools << fullScreenAction_;
-    if (page->findChild<RemoteView*>()) {
+    if (viewOf(page)) {
         tools << scaleAction_ << nullptr << screenshotAction_;
         if (!is({"Moonlight", "Test"})) tools << clipboardAction_;
         if (!is({"Android", "Test"})) tools << nullptr << grabKeysAction_;

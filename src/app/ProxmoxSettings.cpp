@@ -180,8 +180,8 @@ ProxmoxSettings::ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, Ma
         for (int i = 0; i < stack_->count(); ++i) // only the shown page's width counts: the scroll bar is for it alone
             stack_->widget(i)->setSizePolicy(i == row ? QSizePolicy::Preferred : QSizePolicy::Ignored, QSizePolicy::Preferred);
         stack_->setCurrentIndex(row);
-        if (consoleShown() && consolePage_->layout()->isEmpty())
-            if (QWidget* console = makeConsole_(this)) consolePage_->layout()->addWidget(console);
+        if (QWidget* page = stack_->currentWidget(); consoleShown() && page->layout()->isEmpty())
+            if (QWidget* console = makeConsole_(this, page == serialPage_ ? serialPort_ : QString())) page->layout()->addWidget(console);
         emit pageChanged();
         note_->setVisible(!note_->text().isEmpty() && std::any_of(pages_.begin(), pages_.end(), [this](const Page& p) { return p.widget == stack_->currentWidget(); }));
         updateButtons();
@@ -242,7 +242,35 @@ void ProxmoxSettings::showConsole()
     if (consolePage_) rail_->setCurrentRow(stack_->indexOf(consolePage_));
 }
 
-bool ProxmoxSettings::consoleShown() const { return consolePage_ && stack_->currentWidget() == consolePage_; }
+bool ProxmoxSettings::consoleShown() const
+{
+    const QWidget* page = stack_->currentWidget();
+    return page && (page == consolePage_ || page == serialPage_);
+}
+
+QWidget* ProxmoxSettings::shownConsole() const
+{
+    QLayoutItem* item = consoleShown() ? stack_->currentWidget()->layout()->itemAt(0) : nullptr;
+    return item ? item->widget() : nullptr;
+}
+
+void ProxmoxSettings::addSerialPage()
+{
+    if (container_ || !consolePage_ || serialPage_) return;
+    for (const proxmox::ConfigRow& r : all_)
+        if (r.hasValue && QRegularExpression(QStringLiteral("^serial\\d$")).match(r.key).hasMatch()) {
+            serialPort_ = r.key;
+            break;
+        }
+    if (serialPort_.isEmpty()) return;
+    serialPage_ = new QWidget;
+    (new QVBoxLayout(serialPage_))->setContentsMargins(0, 0, 0, 0);
+    serialPage_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    const int at = stack_->indexOf(consolePage_) + 1; // the stack first: the rail's shifted row then shows the same page
+    stack_->insertWidget(at, serialPage_);
+    rail_->insertItem(at, new QListWidgetItem(icons::lucide("square-terminal"), tr("Serial Console")));
+    rail_->item(at)->setToolTip(tr("Its %1 as a text terminal, as the web console's xterm.js").arg(serialPort_));
+}
 
 void ProxmoxSettings::setFullScreen(bool on)
 {
@@ -310,6 +338,7 @@ void ProxmoxSettings::addPage(const QString& id, const QString& title, const cha
         auto* menu = new QMenu(p.disk);
         p.resize = menu->addAction(tr("Re&size…"), this, &ProxmoxSettings::resizeDisk);
         menu->addAction(tr("&Move Storage…"), this, &ProxmoxSettings::moveDisk);
+        p.reassign = menu->addAction(tr("Re&assign Owner…"), this, &ProxmoxSettings::reassignDisk);
         p.disk->setMenu(menu);
     }
     p.revert = button(tr("Re&vert"), [this] { revert(); });
@@ -357,6 +386,7 @@ void ProxmoxSettings::load()
     client_->call("GET", ProxmoxClient::guestPath(guest_, QStringLiteral("pending")), {}, [self](const QByteArray& body) {
         if (!self) return;
         self->all_ = proxmox::configRows(body, &self->digest_);
+        self->addSerialPage();
         self->fill();
     }, [self](const QString& error) {
         if (!self) return;
@@ -431,8 +461,10 @@ void ProxmoxSettings::updateButtons()
         if (p.add) p.add->setEnabled(!working_);
         p.edit->setEnabled(editable);
         if (p.remove) p.remove->setEnabled(r && !gone && !fixedKeys.contains(i->id));
-        if (p.disk) p.disk->setEnabled(volume);
+        const bool unused = r && !gone && r->key.startsWith(QLatin1String("unused"));
+        if (p.disk) p.disk->setEnabled(volume || unused);
         if (p.resize) p.resize->setEnabled(volume && proxmox::isDisk(*r));
+        if (p.reassign) p.reassign->setEnabled((volume && proxmox::isDisk(*r) && r->key != QLatin1String("rootfs")) || unused);
         p.revert->setEnabled(later);
         if (p.regenerate) p.regenerate->setEnabled(!working_ && !cloudInitDrive().isEmpty());
     }
@@ -1439,6 +1471,67 @@ void ProxmoxSettings::moveDisk()
     q.addQueryItem(container_ ? QStringLiteral("volume") : QStringLiteral("disk"), key);
     q.addQueryItem(QStringLiteral("storage"), picked(storage));
     if (drop->isChecked()) q.addQueryItem(QStringLiteral("delete"), QStringLiteral("1"));
+    call("POST", container_ ? QStringLiteral("move_volume") : QStringLiteral("move_disk"), q, true);
+}
+
+void ProxmoxSettings::reassignDisk()
+{
+    const Item* i = itemOf(page());
+    if (!i || !client_) return;
+    const QString key = i->id, node = QString::fromStdString(guest_.node);
+    std::vector<proxmox::GridRow> guests;
+    for (const proxmox::Guest& g : client_->resources().guests)
+        if (g.node == guest_.node && g.type == guest_.type && g.vmid != guest_.vmid && !g.isTemplate)
+            guests.push_back({QString::number(g.vmid), {QString::number(g.vmid), QString::fromStdString(g.name)}});
+    if (guests.empty()) return warn(container_ ? tr("There is no other container on %1 to give it to.").arg(node) : tr("There is no other VM on %1 to give it to.").arg(node));
+    Window w(this, tr("Reassign Owner"));
+    w.add(Window::Left, container_ ? tr("Volume:") : tr("Disk:"), new QLabel(key));
+    QComboBox* target = grid({tr("ID"), tr("Name")}, guests, guests.front().value);
+    w.add(Window::Left, tr("&Target guest:"), target);
+    // an unused disk stays unused, a container's volume becomes a mount point; a VM's disk gets a bus and number on the target
+    const QString fixed = key.startsWith(QLatin1String("unused")) ? QStringLiteral("unused") : container_ ? QStringLiteral("mp") : QString();
+    auto* bus = new QComboBox;
+    for (const QString& b : driveBuses) bus->addItem(b == QLatin1String("virtio") ? QStringLiteral("VirtIO Block") : b.toUpper(), b);
+    bus->setCurrentIndex(std::max(0, bus->findData(busOf(key))));
+    auto* number = new QSpinBox;
+    auto* slot = new QWidget;
+    auto* row = new QHBoxLayout(slot);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->addWidget(bus, 1);
+    row->addWidget(number);
+    bus->setVisible(fixed.isEmpty());
+    w.add(Window::Left, fixed == QLatin1String("unused") ? tr("Target unused disk:") : container_ ? tr("Target mount point:") : tr("Target &Bus/Device:"), slot,
+          tr("The first free one on the target, once its configuration is read"));
+    auto rows = std::make_shared<std::vector<proxmox::ConfigRow>>();
+    auto suggest = [rows, fixed, bus = QPointer<QComboBox>(bus), number = QPointer<QSpinBox>(number)] {
+        if (!bus || !number) return;
+        const QString prefix = fixed.isEmpty() ? bus->currentData().toString() : fixed;
+        const int count = fixed.isEmpty() ? busSlots(prefix) : 256;
+        number->setRange(0, count - 1);
+        const QString free = proxmox::freeKey(*rows, prefix, count);
+        number->setPrefix(fixed.isEmpty() ? QString() : prefix);
+        number->setValue(free.isEmpty() ? 0 : free.mid(prefix.size()).toInt());
+    };
+    auto read = [this, rows, suggest, target = QPointer<QComboBox>(target)] {
+        if (!target || !client_) return;
+        rows->clear();
+        suggest();
+        proxmox::Guest other = guest_;
+        other.vmid = picked(target).toInt();
+        client_->call("GET", ProxmoxClient::guestPath(other, QStringLiteral("pending")), {}, [rows, suggest](const QByteArray& body) {
+            *rows = proxmox::configRows(body, nullptr);
+            suggest();
+        }, [](const QString&) {});
+    };
+    connect(bus, &QComboBox::currentIndexChanged, number, suggest);
+    connect(target, &QComboBox::currentIndexChanged, number, read);
+    read();
+    if (!w.run()) return;
+    const QString prefix = fixed.isEmpty() ? bus->currentData().toString() : fixed;
+    QUrlQuery q;
+    q.addQueryItem(container_ ? QStringLiteral("volume") : QStringLiteral("disk"), key);
+    q.addQueryItem(QStringLiteral("target-vmid"), picked(target));
+    q.addQueryItem(container_ ? QStringLiteral("target-volume") : QStringLiteral("target-disk"), prefix + QString::number(number->value()));
     call("POST", container_ ? QStringLiteral("move_volume") : QStringLiteral("move_disk"), q, true);
 }
 

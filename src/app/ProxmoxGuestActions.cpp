@@ -2,24 +2,33 @@
 #include "app/Prompts.h"
 #include "app/ProxmoxClient.h"
 #include "app/ProxmoxForm.h"
+#include "app/ProxmoxTasks.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
+#include <QHttpMultiPart>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QNetworkReply>
+#include <QProgressDialog>
+#include <QRegularExpression>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTimer>
 #include <QTreeWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #include <memory>
@@ -766,6 +775,162 @@ void createCt(ProxmoxClient* client, const QString& node, QWidget* parent, Repor
               if (paths.isEmpty()) return open({});
               fetch(c, paths, open);
           });
+}
+
+namespace {
+// Storage and Content, as the web UI's upload and download windows; the storages follow the content
+struct Target {
+    QComboBox *content, *storage;
+};
+Target target(Window& w, const std::vector<Storage>& iso, const std::vector<Storage>& templates)
+{
+    Target t{choice(items({{"iso", QT_TRANSLATE_NOOP("ProxmoxGuestActions", "ISO image")},
+                           {"vztmpl", QT_TRANSLATE_NOOP("ProxmoxGuestActions", "Container template")}}),
+                    iso.empty() ? QStringLiteral("vztmpl") : QStringLiteral("iso")),
+             storageGrid(iso.empty() ? templates : iso, {})};
+    QObject::connect(t.content, &QComboBox::currentIndexChanged, t.storage, [t, iso, templates] {
+        const std::vector<Storage>& list = picked(t.content) == QLatin1String("iso") ? iso : templates;
+        setRows(t.storage, storageRows(list), list.empty() ? QString() : list.front().name);
+    });
+    w.add(Window::Left, tr("&Storage:"), t.storage);
+    w.add(Window::Left, tr("&Content:"), t.content);
+    return t;
+}
+
+bool validName(const QString& name) { return QRegularExpression(QStringLiteral("^[^\"/\\\\\\r\\n]+$")).match(name).hasMatch(); }
+
+void withStorages(ProxmoxClient* c, const QString& node, QWidget* parent,
+                  std::function<void(const std::vector<Storage>& iso, const std::vector<Storage>& templates)> then)
+{
+    const QString at = QStringLiteral("/nodes/") + node;
+    fetch(c, {at + QStringLiteral("/storage?content=iso&enabled=1"), at + QStringLiteral("/storage?content=vztmpl&enabled=1")},
+          [then, node, p = QPointer<QWidget>(parent)](const QList<QByteArray>& got) {
+              if (!p) return;
+              const std::vector<Storage> iso = parseStorages(got[0]), templates = parseStorages(got[1]);
+              if (iso.empty() && templates.empty())
+                  return void(QMessageBox::warning(p, tr("Proxmox"), tr("No storage of %1 takes ISO images or container templates that this login may use.").arg(node)));
+              then(iso, templates);
+          });
+}
+} // namespace
+
+void uploadToStorage(ProxmoxClient* c, const QString& node, QWidget* parent, Report report)
+{
+    const QPointer<ProxmoxClient> client = c;
+    withStorages(c, node, parent, [=](const std::vector<Storage>& iso, const std::vector<Storage>& templates) {
+        Window w(parent, tr("Upload"));
+        Target t = target(w, iso, templates);
+        auto* file = line({}, tr("Choose a file"));
+        auto* name = line({});
+        auto* browse = new QPushButton(tr("Se&lect File…"));
+        auto* row = new QWidget;
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->addWidget(file, 1);
+        rowLayout->addWidget(browse);
+        QObject::connect(browse, &QPushButton::clicked, row, [file, name, content = t.content, row] {
+            const QString path = QFileDialog::getOpenFileName(row, tr("Upload"), file->text(),
+                                                              picked(content) == QLatin1String("iso") ? tr("Images (*.iso *.img);;All files (*)")
+                                                                                                    : tr("Templates (*.tar.gz *.tar.xz *.tar.zst);;All files (*)"));
+            if (path.isEmpty()) return;
+            file->setText(path);
+            name->setText(QFileInfo(path).fileName());
+        });
+        w.add(Window::Wide, tr("&File:"), row);
+        w.add(Window::Wide, tr("File &name:"), name, tr("Its name on the storage"));
+        if (!w.run() || !client) return;
+        const QString path = file->text(), fileName = name->text().trimmed();
+        auto* data = new QFile(path);
+        if (!data->open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(parent, tr("Upload"), tr("Can't read %1: %2").arg(path, data->errorString()));
+            return delete data;
+        }
+        if (!validName(fileName)) {
+            QMessageBox::warning(parent, tr("Upload"), tr("The file name can't be empty or have \", / or \\ in it."));
+            return delete data;
+        }
+        auto* parts = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+        QHttpPart content;
+        content.setHeader(QNetworkRequest::ContentDispositionHeader, QStringLiteral("form-data; name=\"content\""));
+        content.setBody(picked(t.content).toLatin1());
+        QHttpPart part; // the file last, as the web UI sends it
+        part.setHeader(QNetworkRequest::ContentDispositionHeader, QStringLiteral("form-data; name=\"filename\"; filename=\"%1\"").arg(fileName));
+        part.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/octet-stream"));
+        part.setBodyDevice(data);
+        data->setParent(parts);
+        parts->append(content);
+        parts->append(part);
+        const QString storage = picked(t.storage);
+        auto* progress = new QProgressDialog(tr("Uploading %1 to %2…").arg(fileName, storage), tr("Cancel"), 0, 100, parent);
+        progress->setWindowTitle(tr("Upload"));
+        progress->setAttribute(Qt::WA_DeleteOnClose);
+        progress->setMinimumDuration(0);
+        progress->setAutoClose(false);
+        progress->setAutoReset(false);
+        const std::string nodeId = node.toStdString();
+        QNetworkReply* reply = client->upload(QStringLiteral("/nodes/%1/storage/%2/upload").arg(node, storage), parts,
+            [=](const QByteArray& body) {
+                if (progress) progress->close();
+                report(tr("%1 uploaded; storing it on %2…").arg(fileName, storage));
+                if (client) client->waitTask(nodeId, body, [=](const QString& error) {
+                    report(error.isEmpty() ? tr("%1 is on %2.").arg(fileName, storage) : error);
+                    if (!error.isEmpty() && parent) QMessageBox::warning(parent, tr("Upload"), error);
+                });
+            },
+            [=](const QString& error) {
+                if (progress) progress->close();
+                report(error);
+                if (parent) QMessageBox::warning(parent, tr("Upload"), error);
+            });
+        QObject::connect(reply, &QNetworkReply::uploadProgress, progress, [progress](qint64 sent, qint64 total) {
+            if (total > 0) progress->setValue(int(sent * 100 / total));
+        });
+        QObject::connect(progress, &QProgressDialog::canceled, reply, [reply, progress, report] {
+            reply->abort();
+            progress->close();
+            report(tr("Upload canceled."));
+        });
+        progress->show();
+    });
+}
+
+void downloadToStorage(ProxmoxClient* c, const QString& node, QWidget* parent, Report report)
+{
+    const QPointer<ProxmoxClient> client = c;
+    withStorages(c, node, parent, [=](const std::vector<Storage>& iso, const std::vector<Storage>& templates) {
+        Window w(parent, tr("Download from URL"));
+        Target t = target(w, iso, templates);
+        auto* url = line({}, QStringLiteral("https://"));
+        auto* name = line({});
+        auto* verify = check({}, true);
+        QObject::connect(url, &QLineEdit::textEdited, name, [url, name] { // the URL's last part, as long as the name is not typed
+            if (!name->isModified()) name->setText(QUrl(url->text().trimmed()).fileName());
+        });
+        url->setMinimumWidth(420);
+        QTimer::singleShot(0, url, [url] { url->setFocus(); }); // the window focuses its first field when shown
+        w.add(Window::Wide, tr("&URL:"), url);
+        w.add(Window::Wide, tr("File &name:"), name, tr("Its name on the storage"));
+        w.add(Window::Left, tr("&Verify certificates:"), verify, {}, true);
+        if (!w.run() || !client) return;
+        const QString fileName = name->text().trimmed(), storage = picked(t.storage);
+        if (!QUrl(url->text().trimmed()).isValid() || url->text().trimmed().isEmpty() || !validName(fileName))
+            return void(QMessageBox::warning(parent, tr("Download from URL"), tr("It needs a URL and a file name without \", / or \\ in it.")));
+        QUrlQuery form;
+        form.addQueryItem(QStringLiteral("content"), picked(t.content));
+        form.addQueryItem(QStringLiteral("filename"), QString(fileName).replace(QLatin1Char('%'), QStringLiteral("%25")));
+        form.addQueryItem(QStringLiteral("url"), url->text().trimmed().replace(QLatin1Char('%'), QStringLiteral("%25")));
+        if (!verify->isChecked()) form.addQueryItem(QStringLiteral("verify-certificates"), QStringLiteral("0"));
+        client->call("POST", QStringLiteral("/nodes/%1/storage/%2/download-url").arg(node, storage), formBody(form),
+            [=](const QByteArray& body) {
+                report(tr("Downloading %1 to %2…").arg(fileName, storage));
+                const QString upid = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toString();
+                if (client && parent && !upid.isEmpty()) showTask(client, node, upid, tr("Download %1").arg(fileName), parent); // its log shows the progress
+            },
+            [=](const QString& error) {
+                report(error);
+                if (parent) QMessageBox::warning(parent, tr("Download from URL"), error);
+            });
+    });
 }
 
 } // namespace proxmox

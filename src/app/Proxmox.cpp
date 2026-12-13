@@ -69,6 +69,7 @@ std::optional<Resources> parseResources(const QByteArray& json, QString* error)
             g.vmid = o.value(QLatin1String("vmid")).toInt();
             g.name = o.value(QLatin1String("name")).toString().toStdString();
             g.status = o.value(QLatin1String("status")).toString().toStdString();
+            g.lock = o.value(QLatin1String("lock")).toString().toStdString();
             g.cpu = o.value(QLatin1String("cpu")).toDouble();
             g.mem = o.value(QLatin1String("mem")).toInteger();
             g.maxmem = o.value(QLatin1String("maxmem")).toInteger();

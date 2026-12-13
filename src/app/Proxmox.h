@@ -37,6 +37,7 @@ struct Guest {
     std::string node, type; // type: "qemu" or "lxc"
     int vmid = 0;
     std::string name, status;
+    std::string lock; // "suspended": hibernated, Start resumes it
     double cpu = 0; // 0..1
     long long mem = 0, maxmem = 0;
     bool isTemplate = false;

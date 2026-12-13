@@ -53,7 +53,8 @@ NODES = {"pve1": "online", "pve2": "online"}
 CONFIGS = {  # a VM's changes wait for its next start while it runs, as Proxmox's without hotplug
     100: {"name": "win11", "sockets": 1, "cores": 4, "memory": "8192", "scsi0": "local-lvm:vm-100-disk-0,size=64G", "ide2": "local:iso/Win11_24H2.iso,media=cdrom",
           "boot": "order=scsi0;ide2;net0", "net0": "virtio=BC:24:11:00:01:00,bridge=vmbr0", "scsihw": "virtio-scsi-single", "bios": "ovmf",
-          "efidisk0": "local-lvm:vm-100-disk-1,efitype=4m,size=4M", "ostype": "win11", "onboot": 1, "agent": "1", "description": "Windows 11\nfor tests"},
+          "efidisk0": "local-lvm:vm-100-disk-1,efitype=4m,size=4M", "ostype": "win11", "onboot": 1, "agent": "1", "description": "Windows 11\nfor tests",
+          "serial0": "socket"},
     101: {"name": "debian", "sockets": 2, "cores": 1, "memory": "current=2048", "virtio0": "local-lvm:vm-101-disk-0,size=16G", "ide2": "none,media=cdrom",
           "boot": "cdn", "net0": "e1000=BC:24:11:00:01:01,bridge=vmbr0,firewall=1"},
     102: {"cores": 2, "memory": 2048, "scsi0": "local-lvm:base-102-disk-0,size=8G", "template": 1},
@@ -272,7 +273,7 @@ def resources():
         running = g["status"] == "running"
         out.append(dict(type=g["type"], id=f"{g['type']}/{vmid}", vmid=vmid, node=g["node"], name=g["name"], status=g["status"],
                         template=g.get("template", 0), cpu=random.uniform(0.03, 0.6) if running else 0, mem=(1536 << 20) if running else 0,
-                        maxmem=4096 << 20))
+                        maxmem=4096 << 20, **({"lock": g["lock"]} if g.get("lock") else {})))
     return out
 
 
@@ -308,6 +309,20 @@ class Api(http.server.BaseHTTPRequestHandler):
 
     def form(self):
         n = int(self.headers.get("Content-Length") or 0)
+        ctype = self.headers.get("Content-Type", "")
+        if ctype.startswith("multipart/form-data"):  # an upload: its fields, the file's name and size
+            raw, out = self.rfile.read(n), {}
+            for part in raw.split(b"--" + ctype.split("boundary=")[1].strip('"').encode()):
+                head, _, data = part.partition(b"\r\n\r\n")
+                m = re.search(rb'name="([^"]+)"(?:; filename="([^"]*)")?', head)
+                if not m:
+                    continue
+                data = data[:-2] if data.endswith(b"\r\n") else data
+                if m.group(2) is not None:
+                    out[m.group(1).decode()], out["size"] = m.group(2).decode(), len(data)
+                else:
+                    out[m.group(1).decode()] = data.decode()
+            return out
         body = self.rfile.read(n).decode().replace(";", "&")  # as Proxmox's Perl URI: ";" splits too
         return dict(urllib.parse.parse_qsl(body, keep_blank_values="/firewall/" in self.path))  # firewall: empty clears
 
@@ -522,6 +537,18 @@ class Api(http.server.BaseHTTPRequestHandler):
                     job.update({k: (1 if k == "disable" else v) for k, v in form.items()})
                     print("replication: edit", parts[5], job, flush=True)
                 self.reply(200, None)
+            elif method == "POST" and len(parts) == 8 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] in ("upload", "download-url"):
+                storage, content, name = parts[6], form.get("content", ""), form.get("filename", "")
+                s = next((s for s in STORAGES if s["storage"] == storage), None)
+                if not s or content not in s["content"].split(","):
+                    return self.reply(500, message=f"storage '{storage}' does not support content-type '{content}'\n") or True
+                if not name or "/" in name or (content == "iso" and not re.search(r"\.(iso|img)$", name)):
+                    return self.reply(400, reason="Parameter verification failed.", errors={"filename": "wrong file extension"}) or True
+                if parts[7] == "download-url" and not form.get("url", "").startswith(("http://", "https://")):
+                    return self.reply(400, reason="Parameter verification failed.", errors={"url": "invalid URL"}) or True
+                (ISOS if content == "iso" else TEMPLATES).setdefault(storage, []).append(f"{storage}:{content}/{name}")
+                print(parts[7] + ":", storage, content, name, form.get("size", form.get("url")), flush=True)
+                self.reply(200, task(parts[4], "", "imgcopy" if parts[7] == "upload" else "download", lasts=1 if parts[7] == "upload" else 8))
             elif method == "GET" and path == "/api2/json/access/acl":
                 self.reply(200, ACL)
             elif method == "GET" and path == "/api2/json/access/users":
@@ -876,12 +903,23 @@ class Api(http.server.BaseHTTPRequestHandler):
                         return self.reply(500, message="you can't start a vm if it's a template\n")
                     if action == "start":
                         g["status"] = "running"
+                        g.pop("lock", None)  # a hibernated one resumes
                         CONFIGS[vmid].update(PENDING.pop(vmid, {}))
                         for k in PENDING_DELETE.pop(vmid, set()):
                             remove(vmid, k)
                     elif action in ("stop", "shutdown"):
                         g["status"] = "stopped"
-                    elif action not in ("reboot", "reset", "suspend", "resume"):
+                    elif action == "suspend":
+                        if g["status"] != "running":
+                            return self.reply(500, message=f"VM {vmid} not running\n")
+                        g["status"], todisk = ("stopped", True) if form.get("todisk") == "1" else ("paused", False)
+                        if todisk:
+                            g["lock"] = "suspended"
+                    elif action == "resume":
+                        if g["status"] != "paused":
+                            return self.reply(500, message=f"VM {vmid} not paused\n")
+                        g["status"] = "running"
+                    elif action not in ("reboot", "reset"):
                         return self.reply(501, reason=f"Method 'POST {self.path}' not implemented")
                     return self.reply(200, f"UPID:{node}:0001:{action}:{vmid}:root@pam:")
                 if parts[7] == "clone":
@@ -937,6 +975,19 @@ class Api(http.server.BaseHTTPRequestHandler):
                         return self.reply(500, message="detected modified configuration - file changed by other user? Try again.\n")
                     key = form.get("disk") or form.get("volume", "")
                     value, target = CONFIGS[vmid].get(key), form.get("storage", "")
+                    if form.get("target-vmid"):  # Reassign Owner
+                        tid, tkey = int(form["target-vmid"]), form.get("target-disk") or form.get("target-volume", "")
+                        other = GUESTS.get(tid)
+                        if not value or key == "rootfs":
+                            return self.reply(500, message=f"disk '{key}' does not exist\n")
+                        if not other or other["node"] != node or other["type"] != kind or tid == vmid:
+                            return self.reply(500, message=f"target guest {tid} does not exist on node '{node}'\n")
+                        if tkey in CONFIGS[tid] or key.startswith("unused") != tkey.startswith("unused"):
+                            return self.reply(500, message=f"target key '{tkey}' is taken or does not fit\n")
+                        CONFIGS[tid][tkey] = value.replace(f"-{vmid}-", f"-{tid}-")
+                        del CONFIGS[vmid][key]
+                        print("reassign:", vmid, key, "->", tid, tkey, flush=True)
+                        return self.reply(200, task(node, vmid, "qmmove"))
                     if not value or not DRIVE.fullmatch(key):
                         return self.reply(500, message=f"disk '{key}' does not exist\n")
                     if not any(s["storage"] == target for s in STORAGES):
@@ -964,6 +1015,9 @@ class Api(http.server.BaseHTTPRequestHandler):
                 if parts[7] == "termproxy":
                     if g["status"] != "running":
                         return self.reply(500, message=f"CT {vmid} not running\n" if kind == "lxc" else f"VM {vmid} not running\n")
+                    if kind == "qemu" and form.get("serial", "") not in CONFIGS[vmid]:
+                        return self.reply(400, reason="Parameter verification failed.", errors={"serial": "configuration does not have a serial port"})
+                    print("termproxy:", kind, vmid, form.get("serial", ""), flush=True)
                     return self.reply(200, {"port": TERM_PROXY_PORT, "ticket": TERM_TICKET, "user": self.user(),
                                             "upid": f"UPID:{node}:0003:vncterm:{vmid}:root@pam:"})
                 if parts[7] == "spiceproxy" and kind == "qemu":

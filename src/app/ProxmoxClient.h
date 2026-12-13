@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 
+class QHttpMultiPart;
 class QNetworkReply;
 class QNetworkRequest;
 class QSslCertificate;
@@ -40,14 +41,16 @@ public:
     void retry(); // also asks about an untrusted certificate again
     // Server errors (login, certificate, unreachable) also emit failed().
     using Fail = std::function<void(const QString& message)>;
-    void control(const proxmox::Guest& guest, const QString& action, Fail onFail);
+    void control(const proxmox::Guest& guest, const QString& action, Fail onFail, const QByteArray& body = {});
     void requestSpice(const proxmox::Guest& guest, std::function<void(QByteArray json)> done, Fail onFail);
     void checkSpice(const proxmox::Guest& guest, std::function<void(bool spice)> done, Fail onFail);
     void requestVnc(const proxmox::Guest& guest, std::function<void(QByteArray json)> done, Fail onFail);
-    void requestTerminal(const proxmox::Guest& guest, std::function<void(QByteArray json)> done, Fail onFail);
+    void requestTerminal(const proxmox::Guest& guest, const QString& serial, std::function<void(QByteArray json)> done, Fail onFail); // serial: a VM's port
     QNetworkRequest vncWebSocket(const proxmox::Guest& guest, int port, const QString& ticket) const;
     // any API call; path: from "/nodes/…"
     void call(const QByteArray& method, const QString& path, const QByteArray& form, std::function<void(QByteArray json)> done, Fail onFail);
+    // a POST of a form with a file; the reply, for its progress or to abort it (then neither runs)
+    QNetworkReply* upload(const QString& path, QHttpMultiPart* parts, std::function<void(QByteArray json)> done, Fail onFail);
     // the task a call started (its answer: the task's ID) until it ends; error empty if it went well
     void waitTask(const std::string& node, const QByteArray& startedJson, std::function<void(const QString& error)> done);
     static QString guestPath(const proxmox::Guest& guest, const QString& rest); // "/nodes/<node>/<type>/<vmid>/<rest>"

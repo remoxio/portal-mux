@@ -19,5 +19,8 @@ void removeGuest(ProxmoxClient* client, const Guest& guest, QWidget* parent, Rep
 // the web UI's Create VM and Create CT wizards, on a node
 void createVm(ProxmoxClient* client, const QString& node, QWidget* parent, Report report);
 void createCt(ProxmoxClient* client, const QString& node, QWidget* parent, Report report);
+// an ISO image or container template into one of the node's storages: from this computer, or fetched by the node from a URL
+void uploadToStorage(ProxmoxClient* client, const QString& node, QWidget* parent, Report report);
+void downloadToStorage(ProxmoxClient* client, const QString& node, QWidget* parent, Report report);
 
 } // namespace proxmox

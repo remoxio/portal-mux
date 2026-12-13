@@ -29,11 +29,12 @@ public:
     ProxmoxView(QSettings* settings, QString configDir, QWidget* parent = nullptr);
 
     QList<QAction*> titleActions() const;
-    VmConsole* console(const QString& key); // its console, a page of its tab; null if its server is gone
+    // its console, a page of its tab; serial: a VM's serial port as a terminal; null if its server is gone
+    VmConsole* console(const QString& key, const QString& serial = {});
     // its tab, with its power buttons; null if it is gone
-    ProxmoxSettings* guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*)> makeConsole);
+    ProxmoxSettings* guestTab(const QString& key, std::function<QWidget*(ProxmoxSettings*, const QString&)> makeConsole);
     // key: "<server id>/<node>/<type>/<vmid>"
-    void requestConsole(const QString& key, QWidget* replace);
+    void requestConsole(const QString& key, QWidget* replace, const QString& serial = {});
 
 signals:
     void openRequested(const QString& key);
@@ -58,7 +59,7 @@ private:
     void rebuild();
     using Target = std::function<std::pair<ProxmoxClient*, std::optional<proxmox::Guest>>()>;
     struct Actions {
-        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *settings, *clone, *toTemplate, *migrate, *destroy;
+        QAction *console, *start, *shutdown, *stop, *reboot, *reset, *suspend, *resume, *hibernate, *settings, *clone, *toTemplate, *migrate, *destroy;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one guest's tab
     void updateActions();
@@ -75,6 +76,7 @@ private:
         QString key;
         QPointer<QWidget> replace;
         bool reconnect = false;
+        QString serial;
     };
     void openSpice(const Console& console);
     void openVnc(const Console& console);
@@ -90,6 +92,6 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_;
+    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_, *upload_, *download_;
     int following_ = 0; // open tabs: poll while the view is hidden too
 };

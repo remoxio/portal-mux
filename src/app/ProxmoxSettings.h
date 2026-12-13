@@ -26,11 +26,13 @@ class Window;
 class ProxmoxSettings : public QWidget {
     Q_OBJECT
 public:
-    using MakeConsole = std::function<QWidget*(ProxmoxSettings* tab)>; // when its Console page is first shown; null: none
+    // when a console page is first shown: serial "" its screen, "serial0" that port's terminal; null: none
+    using MakeConsole = std::function<QWidget*(ProxmoxSettings* tab, const QString& serial)>;
     ProxmoxSettings(ProxmoxClient* client, proxmox::Guest guest, MakeConsole makeConsole, QWidget* parent = nullptr);
     QString name() const { return QString::fromStdString(guest_.name); }
     void showConsole();
     bool consoleShown() const;
+    QWidget* shownConsole() const; // the console on the shown page, once made
     void setFullScreen(bool on); // its console alone
 
 signals:
@@ -42,7 +44,7 @@ private:
         QWidget* widget = nullptr;
         QTreeWidget* table = nullptr;
         QPushButton *add = nullptr, *remove = nullptr, *edit = nullptr, *disk = nullptr, *revert = nullptr, *regenerate = nullptr;
-        QAction* resize = nullptr;
+        QAction *resize = nullptr, *reassign = nullptr;
         std::vector<proxmox::Item> items;
     };
     struct Slot { // a new drive's bus and number
@@ -94,6 +96,7 @@ private:
     void editText(const QString& key);
     void resizeDisk();
     void moveDisk();
+    void reassignDisk(); // to another guest on its node
     void regenerate();
 
     Slot slot(proxmox::form::Window& window, const QStringList& buses, const QString& bus);
@@ -126,6 +129,9 @@ private:
     QWidget* railBox_;
     QStackedWidget* stack_;
     QWidget* consolePage_ = nullptr;
+    QWidget* serialPage_ = nullptr; // a VM's with a serial port
+    QString serialPort_;
+    void addSerialPage();
     MakeConsole makeConsole_;
     QLabel* note_;
 };

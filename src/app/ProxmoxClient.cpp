@@ -1,5 +1,6 @@
 #include "app/ProxmoxClient.h"
 
+#include <QHttpMultiPart>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
@@ -89,6 +90,28 @@ void ProxmoxClient::send(const QByteArray& method, const QString& path, const QB
     });
 }
 
+QNetworkReply* ProxmoxClient::upload(const QString& path, QHttpMultiPart* parts, std::function<void(QByteArray json)> done, Fail onFail)
+{
+    QNetworkRequest request = this->request(QStringLiteral("https"), path, {}, true);
+    request.setTransferTimeout(120000); // the server stores the file before it answers
+    QNetworkReply* reply = network_.post(request, parts);
+    parts->setParent(reply);
+    connect(reply, &QNetworkReply::sslErrors, this, [this, reply](const QList<QSslError>&) {
+        if (trusts(reply->sslConfiguration().peerCertificate())) reply->ignoreSslErrors();
+    });
+    connect(reply, &QNetworkReply::finished, this, [reply, done, onFail] {
+        reply->deleteLater();
+        if (reply->error() == QNetworkReply::OperationCanceledError) return;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        if (status >= 200 && status < 300) return done(body);
+        const QString text = proxmox::errorText(body);
+        onFail(!text.isEmpty() ? text : status ? QStringLiteral("%1 %2").arg(status).arg(reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString())
+                                              : reply->errorString());
+    });
+    return reply;
+}
+
 QNetworkRequest ProxmoxClient::request(const QString& scheme, const QString& path, const QUrlQuery& query, bool write) const
 {
     QUrl url;
@@ -174,13 +197,13 @@ const std::deque<float>* ProxmoxClient::cpu(const std::string& key) const
     return it == cpu_.end() ? nullptr : &it->second;
 }
 
-void ProxmoxClient::control(const Guest& guest, const QString& action, Fail onFail)
+void ProxmoxClient::control(const Guest& guest, const QString& action, Fail onFail, const QByteArray& body)
 {
     const QString path = QStringLiteral("/nodes/%1/%2/%3/status/%4")
                              .arg(QString::fromStdString(guest.node), QString::fromStdString(guest.type))
                              .arg(guest.vmid)
                              .arg(action);
-    send("POST", path, {}, [this](const QByteArray&) {
+    send("POST", path, body, [this](const QByteArray&) {
         QTimer::singleShot(1500, this, &ProxmoxClient::refresh);
     }, std::move(onFail));
 }
@@ -208,9 +231,10 @@ void ProxmoxClient::requestVnc(const Guest& guest, std::function<void(QByteArray
     send("POST", guestPath(guest, QStringLiteral("vncproxy")), "websocket=1", std::move(done), std::move(onFail));
 }
 
-void ProxmoxClient::requestTerminal(const Guest& guest, std::function<void(QByteArray json)> done, Fail onFail)
+void ProxmoxClient::requestTerminal(const Guest& guest, const QString& serial, std::function<void(QByteArray json)> done, Fail onFail)
 {
-    send("POST", guestPath(guest, QStringLiteral("termproxy")), {}, std::move(done), std::move(onFail));
+    send("POST", guestPath(guest, QStringLiteral("termproxy")), serial.isEmpty() ? QByteArray() : "serial=" + serial.toLatin1(), std::move(done),
+         std::move(onFail));
 }
 
 QNetworkRequest ProxmoxClient::vncWebSocket(const Guest& guest, int port, const QString& ticket) const

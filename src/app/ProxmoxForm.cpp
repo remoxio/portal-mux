@@ -350,11 +350,17 @@ Items displayTypes()
                   {"none", QT_TR_NOOP("None")}});
 }
 
-QComboBox* storageGrid(const std::vector<proxmox::Storage>& storages, const QString& current)
+std::vector<GridRow> storageRows(const std::vector<proxmox::Storage>& storages)
 {
     std::vector<GridRow> rows;
     for (const proxmox::Storage& s : storages)
         rows.push_back({s.name, {s.name, s.type, s.avail > 0 ? proxmox::humanSize(s.avail) : QString(), s.total > 0 ? proxmox::humanSize(s.total) : QString()}});
+    return rows;
+}
+
+QComboBox* storageGrid(const std::vector<proxmox::Storage>& storages, const QString& current)
+{
+    const std::vector<GridRow> rows = storageRows(storages);
     const QString tr0 = QCoreApplication::translate("ProxmoxSettings", "Name");
     return grid({tr0, QCoreApplication::translate("ProxmoxSettings", "Type"), QCoreApplication::translate("ProxmoxSettings", "Available"),
                  QCoreApplication::translate("ProxmoxSettings", "Size")},

@@ -44,6 +44,7 @@ bool changed(const QWidget* field);
 Items choicesOf(const QString& key, bool container); // a key's fixed choices: "ostype", "bios", "scsihw", "cache", "model", "vga"…
 Items displayTypes();
 QComboBox* storageGrid(const std::vector<proxmox::Storage>& storages, const QString& current); // Name, Type, Available, Size
+std::vector<GridRow> storageRows(const std::vector<proxmox::Storage>& storages);
 
 // a whole key: as it was, unless changed; a spin box's special value and an empty text are the default
 QString keep(const QComboBox* box, const QString& was);
