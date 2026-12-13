@@ -7,6 +7,7 @@
 
 class QPainter;
 class QStyleOptionViewItem;
+class QRect;
 class QSize;
 
 // A VM, container or node row: icon with its state, bold name, detail line, CPU graph
@@ -22,3 +23,4 @@ struct GuestRow {
 
 QSize guestRowSize(const QStyleOptionViewItem& option);
 void paintGuestRow(QPainter* p, const QStyleOptionViewItem& option, const GuestRow& row); // option: initialized, panel drawn
+void paintCpuGraph(QPainter* p, const QRect& box, const std::vector<float>& cpu, const QColor& frame, const QColor& accent);

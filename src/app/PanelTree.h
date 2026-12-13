@@ -28,6 +28,7 @@ public:
 
 protected:
     virtual std::optional<GuestRow> row(const QModelIndex& index) const = 0;
+    virtual QRect chevronRect(const QRect& row, const QModelIndex& index) const; // where a click folds
 
 private:
     bool afterDoubleClick_ = false;

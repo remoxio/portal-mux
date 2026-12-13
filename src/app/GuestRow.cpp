@@ -26,32 +26,7 @@ void paintGuestRow(QPainter* p, const QStyleOptionViewItem& opt, const GuestRow&
 
     const int graphWidth = std::min(84, r.right() / 3); // not by the row's width: the same at every depth
     const QRect graph(r.right() - graphWidth + 1, r.top() + 2, graphWidth, r.height() - 4);
-    p->save();
-    p->setRenderHint(QPainter::Antialiasing);
-    p->setPen(QPen(dim, 1));
-    p->setBrush(Qt::NoBrush);
-    if (row.graph) p->drawRect(QRectF(graph).adjusted(0.5, 0.5, -0.5, -0.5));
-    if (row.graph && row.cpu.size() > 1) {
-        const QRectF area = QRectF(graph).adjusted(1.5, 1.5, -1.5, -1.5);
-        const double step = area.width() / (samples - 1); // the newest on the right
-        QPainterPath line;
-        for (size_t i = 0; i < row.cpu.size(); ++i) {
-            const QPointF point(area.right() - step * double(row.cpu.size() - 1 - i), area.bottom() - area.height() * row.cpu[i] / 100.0);
-            if (i == 0) line.moveTo(point);
-            else line.lineTo(point);
-        }
-        QPainterPath under = line;
-        under.lineTo(area.right(), area.bottom());
-        under.lineTo(line.elementAt(0).x, area.bottom());
-        under.closeSubpath();
-        const QColor accent = selected ? text : opt.palette.color(QPalette::Highlight);
-        QColor shade = accent;
-        shade.setAlphaF(0.25);
-        p->fillPath(under, shade);
-        p->setPen(QPen(accent, 1.5));
-        p->drawPath(line);
-    }
-    p->restore();
+    if (row.graph) paintCpuGraph(p, graph, row.cpu, dim, selected ? text : opt.palette.color(QPalette::Highlight));
 
     const int textRight = row.graph ? graph.left() - 8 : r.right();
     const QRect textRect(icon.right() + 9, r.top(), std::max(0, textRight - icon.right() - 9), r.height());
@@ -68,5 +43,34 @@ void paintGuestRow(QPainter* p, const QStyleOptionViewItem& opt, const GuestRow&
     p->setPen(dim);
     p->drawText(QRect(textRect.left(), top + boldMetrics.height(), textRect.width(), opt.fontMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
                 opt.fontMetrics.elidedText(row.detail, Qt::ElideRight, textRect.width()));
+    p->restore();
+}
+
+void paintCpuGraph(QPainter* p, const QRect& box, const std::vector<float>& cpu, const QColor& frame, const QColor& accent)
+{
+    p->save();
+    p->setRenderHint(QPainter::Antialiasing);
+    p->setPen(QPen(frame, 1));
+    p->setBrush(Qt::NoBrush);
+    p->drawRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5));
+    if (cpu.size() > 1) {
+        const QRectF area = QRectF(box).adjusted(1.5, 1.5, -1.5, -1.5);
+        const double step = area.width() / (samples - 1); // the newest on the right
+        QPainterPath line;
+        for (size_t i = 0; i < cpu.size(); ++i) {
+            const QPointF point(area.right() - step * double(cpu.size() - 1 - i), area.bottom() - area.height() * cpu[i] / 100.0);
+            if (i == 0) line.moveTo(point);
+            else line.lineTo(point);
+        }
+        QPainterPath under = line;
+        under.lineTo(area.right(), area.bottom());
+        under.lineTo(line.elementAt(0).x, area.bottom());
+        under.closeSubpath();
+        QColor shade = accent;
+        shade.setAlphaF(0.25);
+        p->fillPath(under, shade);
+        p->setPen(QPen(accent, 1.5));
+        p->drawPath(line);
+    }
     p->restore();
 }

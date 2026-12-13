@@ -18,7 +18,7 @@
 
 static constexpr int gutter = 22; // the chevrons' column, kept by every row
 
-static QRect chevronRect(const QRect& row) { return {row.right() - gutter + 1, row.center().y() - 8, 16, 16}; }
+QRect PanelDelegate::chevronRect(const QRect& row, const QModelIndex&) const { return {row.right() - gutter + 1, row.center().y() - 8, 16, 16}; }
 
 static bool keepsGutter(const QModelIndex& index)
 {
@@ -46,7 +46,7 @@ void PanelDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const
     if (const auto* view = qobject_cast<const QTreeView*>(parent()); view && index.model()->hasChildren(index)) {
         p->save();
         p->setOpacity(selected ? 1.0 : 0.7);
-        icons::lucide(view->isExpanded(index) ? "chevron-up" : "chevron-down").paint(p, chevronRect(opt.rect), Qt::AlignCenter, mode);
+        icons::lucide(view->isExpanded(index) ? "chevron-up" : "chevron-down").paint(p, chevronRect(opt.rect, index), Qt::AlignCenter, mode);
         p->restore();
     }
     const int right = keepsGutter(index) ? gutter : 0;
@@ -85,7 +85,7 @@ bool PanelDelegate::editorEvent(QEvent* event, QAbstractItemModel* model, const 
     auto* view = qobject_cast<QTreeView*>(parent());
     const bool release = event->type() == QEvent::MouseButtonRelease, twice = event->type() == QEvent::MouseButtonDblClick;
     if (!view || !(release || twice || event->type() == QEvent::MouseButtonPress) || !model->hasChildren(index) ||
-        !chevronRect(option.rect).adjusted(-3, -8, 3, 8).contains(static_cast<QMouseEvent*>(event)->position().toPoint()))
+        !chevronRect(option.rect, index).adjusted(-3, -8, 3, 8).contains(static_cast<QMouseEvent*>(event)->position().toPoint()))
         return QStyledItemDelegate::editorEvent(event, model, option, index);
     if (twice) afterDoubleClick_ = true; // Qt sends that click's release too
     else if (release && !std::exchange(afterDoubleClick_, false) && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)

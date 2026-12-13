@@ -261,7 +261,13 @@ static QWidget* viewPage(const QString& title, QWidget* body, const QList<QActio
         auto* bar = new QHBoxLayout;
         bar->setContentsMargins(6, 0, 2, 4); // the icons start under the title's first letter
         bar->setSpacing(0);
+        bool stretched = false;
         for (QAction* action : actions) {
+            if (!action) { // what follows goes to the right end
+                bar->addStretch();
+                stretched = true;
+                continue;
+            }
             auto* button = new QToolButton;
             button->setDefaultAction(action);
             button->setAutoRaise(true);
@@ -269,7 +275,7 @@ static QWidget* viewPage(const QString& title, QWidget* body, const QList<QActio
             if (action->menu()) button->setPopupMode(QToolButton::InstantPopup);
             bar->addWidget(button);
         }
-        bar->addStretch();
+        if (!stretched) bar->addStretch();
         layout->addLayout(bar);
     }
     layout->addWidget(body, 1);

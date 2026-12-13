@@ -17,6 +17,7 @@ class Folding;
 class ProxmoxClient;
 class QAction;
 class QLabel;
+class QLineEdit;
 class ProxmoxSettings;
 class QSettings;
 class QTreeWidget;
@@ -92,5 +93,7 @@ private:
     QTimer poll_;
     Actions actions_; // the selected row's
     QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_, *upload_, *download_;
+    QAction *showVms_, *showCts_, *showTemplates_, *filter_, *more_;
+    QLineEdit* search_;
     int following_ = 0; // open tabs: poll while the view is hidden too
 };
