@@ -7,6 +7,7 @@
 #include <QNetworkRequest>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUrlQuery>
 
 #include <memory>
 
@@ -157,49 +158,50 @@ void AzureClient::renew(std::function<void()> then, Failed failed)
     });
 }
 
-void AzureClient::send(const QByteArray& method, const QString& url, Failed failed, std::function<void(QByteArray)> done, bool retried)
+void AzureClient::send(const QByteArray& method, const QString& url, const QByteArray& body, Failed failed,
+                       std::function<void(const Answer&)> done, bool retried)
 {
     if (refresh_.isEmpty()) return failed({Problem::SignIn, tr("Not signed in.")});
     if (access_.isEmpty() || QDateTime::currentDateTimeUtc().secsTo(expires_) < 120)
-        return renew([=, this] { send(method, url, failed, done, true); }, failed);
+        return renew([=, this] { send(method, url, body, failed, done, true); }, failed);
+    if (!url.startsWith(azure::armUrl() + QLatin1Char('/'))) return failed({Problem::Other, tr("Azure sent an address elsewhere.")}); // not our token
     QNetworkRequest request{QUrl(url)};
     request.setRawHeader("Authorization", "Bearer " + access_.toLatin1());
     request.setTransferTimeout(20000);
     request.setRawHeader("Accept", "application/json");
-    if (method == "POST") { // as Microsoft's SDKs: without them, Resource Manager says 411, the serial console 415
-        request.setHeader(QNetworkRequest::ContentLengthHeader, 0);
+    if (method != "GET" && method != "DELETE") { // as Microsoft's SDKs: without them, Resource Manager says 411, the serial console 415
+        request.setHeader(QNetworkRequest::ContentLengthHeader, body.size());
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     }
-    QNetworkReply* reply = network_.sendCustomRequest(request, method, QByteArray());
+    QNetworkReply* reply = network_.sendCustomRequest(request, method, body);
     connect(reply, &QNetworkReply::finished, this, [=, this] {
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status == 401 && !retried) { // its token was revoked or is too old
             access_.clear();
-            return send(method, url, failed, done, true);
+            return send(method, url, body, failed, done, true);
         }
         if (status == 0) return failed({Problem::Unreachable, reply->errorString()});
-        const QByteArray body = reply->readAll(); // not before: a timed-out reply is closed
+        const QByteArray answer = reply->readAll(); // not before: a timed-out reply is closed
         if (status < 200 || status >= 300) {
-            const QString text = azure::errorText(body);
+            const QString text = azure::errorText(answer);
             return failed({status == 401 ? Problem::SignIn : Problem::Other,
                            text.isEmpty() ? QStringLiteral("HTTP %1 %2") // HTTP/2 has no reason phrase
                                                 .arg(status).arg(reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString()).trimmed()
                                           : text});
         }
-        done(body);
+        done({answer, status, QString::fromLatin1(reply->rawHeader("Azure-AsyncOperation")), QString::fromLatin1(reply->rawHeader("Location"))});
     });
 }
 
 void AzureClient::getAll(const QString& url, std::function<void(QJsonArray)> done, Failed failed, QJsonArray before)
 {
-    send("GET", url, failed, [=, this](const QByteArray& body) mutable {
+    send("GET", url, {}, failed, [=, this](const Answer& a) mutable {
         QString error;
-        const auto page = azure::parsePage(body, &error);
+        const auto page = azure::parsePage(a.body, &error);
         if (!page) return failed({Problem::Other, error});
         for (const QJsonValue& v : page->value) before.append(v);
         if (page->next.isEmpty()) return done(before);
-        if (!page->next.startsWith(azure::armUrl() + QLatin1Char('/'))) return failed({Problem::Other, tr("Azure sent a next page elsewhere.")}); // not our token
         getAll(page->next, done, failed, before);
     });
 }
@@ -259,10 +261,7 @@ void AzureClient::refresh()
 void AzureClient::control(const azure::Vm& vm, const QString& action, Fail onFail)
 {
     const QString url = azure::armUrl() + QString::fromStdString(vm.id) + QLatin1Char('/') + action + QStringLiteral("?api-version=") + computeApi;
-    send("POST", url, [this, onFail](const Error& e) {
-        if (e.problem != Problem::Other) fail(e);
-        if (onFail) onFail(e.message);
-    }, [this, key = vm.key(), action](const QByteArray&) {
+    send("POST", url, {}, failing(onFail), [this, key = vm.key(), action](const Answer&) {
         const char* now = action == QLatin1String("start") ? "starting" : action == QLatin1String("deallocate") ? "deallocating"
                           : action == QLatin1String("powerOff")                                   ? "stopping" : nullptr;
         for (azure::Vm& v : vms_)
@@ -275,23 +274,128 @@ void AzureClient::control(const azure::Vm& vm, const QString& action, Fail onFai
 // as `az serial-console connect`
 void AzureClient::serialConsole(const azure::Vm& vm, std::function<void(QUrl, QString)> done, Fail onFail)
 {
-    auto failed = [this, onFail](const Error& e) {
-        if (e.problem != Problem::Other) fail(e);
-        onFail(e.message);
-    };
+    const Failed failed = failing(onFail);
     const QString status = azure::armUrl() + QStringLiteral("/subscriptions/") + QString::fromStdString(vm.subscription) +
                            QStringLiteral("/providers/Microsoft.SerialConsole/consoleServices/default?api-version=") + serialApi;
     // shortcut: the CLI asks https://<region>.management.azure.com when boot diagnostics use one's own storage account; do so if Azure refuses
     const QString connect = azure::armUrl() + QString::fromStdString(vm.id) +
                             QStringLiteral("/providers/Microsoft.SerialConsole/serialPorts/0/connect?api-version=") + serialApi;
-    send("GET", status, failed, [=, this](const QByteArray& body) {
-        if (QJsonDocument::fromJson(body).object().value(QLatin1String("properties")).toObject().value(QLatin1String("disabled")).toBool(true))
+    send("GET", status, {}, failed, [=, this](const Answer& a) {
+        if (QJsonDocument::fromJson(a.body).object().value(QLatin1String("properties")).toObject().value(QLatin1String("disabled")).toBool(true))
             return onFail(tr("The serial console is switched off for this subscription (az serial-console enable)."));
-        send("POST", connect, failed, [=, this](const QByteArray& body) {
-            const QUrl url(QJsonDocument::fromJson(body).object().value(QLatin1String("connectionString")).toString());
+        send("POST", connect, {}, failed, [=, this](const Answer& a) {
+            const QUrl url(QJsonDocument::fromJson(a.body).object().value(QLatin1String("connectionString")).toString());
             if (!url.isValid() || (url.scheme() != QLatin1String("wss") && url.scheme() != QLatin1String("ws")))
                 return onFail(tr("Azure sent no serial console address."));
             done(url, access_);
         });
     });
+}
+
+AzureClient::Failed AzureClient::failing(Fail onFail)
+{
+    return [this, onFail](const Error& e) {
+        if (e.problem != Problem::Other) fail(e); // the account's row says it too
+        if (onFail) onFail(e.message);
+    };
+}
+
+void AzureClient::call(const QByteArray& method, const QString& path, const QByteArray& body, Done done, Fail onFail)
+{
+    send(method, azure::armUrl() + path, body, failing(onFail), [done](const Answer& a) { done(a.body); });
+}
+
+void AzureClient::run(const QByteArray& method, const QString& path, const QByteArray& body, Done done, Fail onFail)
+{
+    const Failed failed = failing(onFail);
+    send(method, azure::armUrl() + path, body, failed, [=, this](const Answer& a) {
+        if (!a.operation.isEmpty() || (a.status == 202 && !a.location.isEmpty())) return poll(a.operation, a.location, done, failed);
+        done(a.body);
+    });
+}
+
+// Azure-AsyncOperation says how it goes; Location, if sent, has the result. Without the first, Location answers 202 until done.
+void AzureClient::poll(const QString& operation, const QString& location, Done done, Failed failed)
+{
+    QTimer::singleShot(3000, this, [=, this] {
+        if (operation.isEmpty())
+            return send("GET", location, {}, failed, [=, this](const Answer& a) {
+                if (a.status == 202) return poll(operation, location, done, failed);
+                done(a.body);
+            });
+        send("GET", operation, {}, failed, [=, this](const Answer& a) {
+            const QJsonObject o = QJsonDocument::fromJson(a.body).object();
+            const QString status = o.value(QLatin1String("status")).toString();
+            if (status.compare(QLatin1String("Succeeded"), Qt::CaseInsensitive) == 0) {
+                if (location.isEmpty()) return done(a.body);
+                return send("GET", location, {}, failed, [done](const Answer& r) { done(r.body); });
+            }
+            if (status.compare(QLatin1String("Failed"), Qt::CaseInsensitive) == 0 || status.compare(QLatin1String("Canceled"), Qt::CaseInsensitive) == 0) {
+                const QString text = azure::errorText(a.body);
+                return failed({Problem::Other, text.isEmpty() ? status : text});
+            }
+            poll(operation, location, done, failed);
+        });
+    });
+}
+
+void AzureClient::list(const QString& path, std::function<void(QJsonArray)> done, Fail onFail) { getAll(azure::armUrl() + path, done, failing(onFail)); }
+
+void AzureClient::fetch(const QUrl& url, Done done, Fail onFail)
+{
+    QNetworkRequest request(url);
+    request.setTransferTimeout(30000);
+    QNetworkReply* reply = network_.get(request);
+    connect(reply, &QNetworkReply::finished, this, [reply, done, onFail] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status < 200 || status >= 300) return onFail(status ? QStringLiteral("HTTP %1").arg(status) : reply->errorString());
+        done(reply->readAll());
+    });
+}
+
+QString AzureClient::bastionUrl(const QString& dns, const QString& path)
+{
+    const bool plain = azure::armUrl().startsWith(QLatin1String("http://"));
+    return QStringLiteral("%1://%2%3").arg(path.startsWith(QLatin1String("/webtunnel")) ? (plain ? "ws" : "wss") : (plain ? "http" : "https"), dns, path);
+}
+
+void AzureClient::bastionToken(const QString& dns, const QString& vmId, int port, const QString& node, std::function<void(BastionToken)> done, Fail onFail)
+{
+    if (refresh_.isEmpty()) return onFail(tr("Not signed in."));
+    if (access_.isEmpty() || QDateTime::currentDateTimeUtc().secsTo(expires_) < 120)
+        return renew([=, this] { bastionToken(dns, vmId, port, node, done, onFail); }, failing(onFail));
+    QNetworkRequest request(QUrl(bastionUrl(dns, QStringLiteral("/api/tokens"))));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+    request.setTransferTimeout(20000);
+    if (!node.isEmpty()) request.setRawHeader("X-Node-Id", node.toLatin1());
+    QUrlQuery form;
+    form.addQueryItem(QStringLiteral("resourceId"), vmId);
+    form.addQueryItem(QStringLiteral("protocol"), QStringLiteral("tcptunnel"));
+    form.addQueryItem(QStringLiteral("workloadHostPort"), QString::number(port));
+    form.addQueryItem(QStringLiteral("aztoken"), access_);
+    form.addQueryItem(QStringLiteral("token"), QString());
+    QNetworkReply* reply = network_.post(request, form.toString(QUrl::FullyEncoded).replace(QLatin1Char('+'), QLatin1String("%2B")).toLatin1());
+    connect(reply, &QNetworkReply::finished, this, [reply, node, done, onFail] {
+        reply->deleteLater();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        const QJsonObject o = QJsonDocument::fromJson(body).object();
+        if (status != 200 || o.value(QLatin1String("authToken")).toString().isEmpty()) {
+            const QString text = azure::errorText(body);
+            return onFail(!text.isEmpty() ? text : o.value(QLatin1String("message")).toString().isEmpty() ? (status ? QStringLiteral("HTTP %1").arg(status) : reply->errorString())
+                                                                                                           : o.value(QLatin1String("message")).toString());
+        }
+        const QString nodeId = o.value(QLatin1String("nodeId")).toString();
+        done({o.value(QLatin1String("authToken")).toString(), nodeId.isEmpty() ? node : nodeId});
+    });
+}
+
+void AzureClient::bastionDone(const QString& dns, const BastionToken& token)
+{
+    QNetworkRequest request(QUrl(bastionUrl(dns, QStringLiteral("/api/tokens/") + QString::fromLatin1(QUrl::toPercentEncoding(token.token)))));
+    request.setTransferTimeout(10000);
+    if (!token.node.isEmpty()) request.setRawHeader("X-Node-Id", token.node.toLatin1());
+    QNetworkReply* reply = network_.deleteResource(request);
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
 }

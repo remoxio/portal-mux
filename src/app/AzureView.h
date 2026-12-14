@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app/Azure.h"
+#include "app/GuestTab.h"
 #include "app/VmConsole.h"
 #include "core/Connection.h"
 
@@ -11,12 +12,14 @@
 #include <vector>
 
 class AzureClient;
+class AzureGuest;
 class Folding;
 class QAction;
 class QLabel;
 class QLineEdit;
 class QSettings;
 class QTreeWidget;
+class WebSocketTunnel;
 
 // Sidebar view: Azure accounts, their subscriptions' VMs, power actions; consoles over RDP or SSH to their address
 class AzureView : public QWidget {
@@ -30,6 +33,7 @@ public:
     using Serial = std::function<void(const QString& name, const QString& address, const QUrl& url, const QString& token)>;
     VmConsole* console(const QString& key, std::function<void(VmConsole*, const QString& name, const QString& address, const QUrl& url,
                                                               const QString& token)> open);
+    AzureGuest* guestTab(const QString& key, GuestTab::MakeConsole makeConsole); // null: no such VM
 
 signals:
     void openRequested(const QString& key);
@@ -49,7 +53,7 @@ private:
     void rebuild();
     using Target = std::function<std::pair<AzureClient*, const azure::Vm*>()>;
     struct Actions {
-        QAction *open, *remote, *start, *restart, *deallocate, *powerOff, *portal;
+        QAction *open, *remote, *bastion, *start, *restart, *deallocate, *powerOff, *portal;
     };
     Actions makeActions(QObject* owner, const Target& target); // for the selected row, or one VM's tab
     void updateActions();
@@ -59,6 +63,7 @@ private:
     std::pair<AzureClient*, const azure::Vm*> find(const QString& key) const;
     void act(AzureClient* client, const azure::Vm& vm, const QString& action);
     void serialConsole(const QString& key, Serial ready); // a failure is shown here
+    void viaBastion(AzureClient* client, const azure::Vm& vm);
 
     QSettings* settings_;
     std::vector<AzureClient*> clients_;
@@ -70,4 +75,5 @@ private:
     QAction *add_, *signIn_, *refresh_, *edit_, *remove_, *hideStopped_, *filter_, *more_;
     QLineEdit* search_;
     int following_ = 0; // open tabs: poll while the view is hidden too
+    std::map<QString, WebSocketTunnel*> bastions_; // a VM's key → its tunnel, kept for reconnects
 };

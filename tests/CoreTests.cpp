@@ -719,11 +719,55 @@ static void azureTests()
     azure::applyAddresses(vms, QJsonDocument::fromJson(R"([
         {"id":"/x/nic-a","properties":{"ipConfigurations":[
             {"properties":{"privateIPAddress":"10.0.0.5"}},
-            {"properties":{"primary":true,"privateIPAddress":"10.0.0.4","publicIPAddress":{"id":"/x/IP1"}}}]}},
+            {"properties":{"primary":true,"privateIPAddress":"10.0.0.4","publicIPAddress":{"id":"/x/IP1"},"subnet":{"id":"/x/n/subnets/s"}}}]}},
         {"id":"/x/nic-c","properties":{"ipConfigurations":[{"properties":{"privateIPAddress":"10.1.0.4"}}]}}
     ])").array(), QJsonDocument::fromJson(R"([{"id":"/x/ip1","properties":{"ipAddress":"20.1.2.3"}}])").array());
-    assert(vms[1].privateIp == "10.0.0.4" && vms[1].publicIp == "20.1.2.3");
+    assert(vms[1].privateIp == "10.0.0.4" && vms[1].publicIp == "20.1.2.3" && vms[1].subnet == "/x/n/subnets/s");
     assert(vms[0].privateIp == "10.1.0.4" && vms[0].publicIp.empty());
+
+    assert(azure::vnetOf(QStringLiteral("/S/rg/providers/Microsoft.Network/virtualNetworks/VNet/subnets/default")) ==
+           "/s/rg/providers/microsoft.network/virtualnetworks/vnet");
+
+    const QJsonObject vmModel = QJsonDocument::fromJson(R"({"properties":{"storageProfile":{
+        "osDisk":{"name":"os","caching":"ReadWrite","managedDisk":{"id":"/d/OS","storageAccountType":"Premium_LRS"}},
+        "dataDisks":[{"lun":3,"name":"d3","managedDisk":{"id":"/d/d3"},"diskSizeGB":8},{"lun":0,"name":"d0","managedDisk":{"id":"/d/d0"}}]}}})").object();
+    const auto disks = azure::disks(vmModel, QJsonDocument::fromJson(R"([
+        {"id":"/d/os","location":"westeurope","zones":["1"],"sku":{"name":"StandardSSD_LRS"},"properties":{"diskSizeGB":30,"diskState":"Attached"}}
+    ])").array());
+    assert(disks.size() == 3 && disks[0].lun == -1 && disks[0].sizeGb == 30 && disks[0].sku == "StandardSSD_LRS" && disks[0].zones == QStringList{"1"});
+    assert(disks[1].name == "d0" && disks[2].lun == 3 && disks[2].sizeGb == 8); // by LUN after the OS disk
+    const auto snaps = azure::snapshots(QJsonDocument::fromJson(R"([
+        {"id":"/s/a","name":"a","properties":{"creationData":{"sourceResourceId":"/D/OS"},"timeCreated":"2026-12-01T10:00:00Z"}},
+        {"id":"/s/b","name":"b","properties":{"creationData":{"sourceResourceId":"/d/d0"},"timeCreated":"2026-12-02T10:00:00Z"}},
+        {"id":"/s/c","name":"c","properties":{"creationData":{"sourceResourceId":"/d/other"}}}])").array(), disks);
+    assert(snaps.size() == 2 && snaps[0].name == "b" && snaps[1].name == "a" && snaps[1].disk == "/d/OS"); // its disks' only, the newest first
+    auto restored = disks;
+    restored[0].id = QStringLiteral("/d/os2");
+    restored[0].source = QStringLiteral("/s/A"); // made from snapshot a: a's disk's snapshots are still its own
+    const auto after = azure::snapshots(QJsonDocument::fromJson(R"([
+        {"id":"/s/a","name":"a","properties":{"creationData":{"sourceResourceId":"/D/OS"}}},
+        {"id":"/s/d","name":"d","properties":{"creationData":{"sourceResourceId":"/d/os2"}}}])").array(), restored);
+    assert(after.size() == 2 && after[0].disk == "/d/os2" && after[1].disk == "/d/os2");
+
+    const proxmox::Rrd m = azure::metrics(R"({"value":[
+        {"name":{"value":"Percentage CPU"},"timeseries":[{"data":[{"timeStamp":"2026-12-14T10:00:00Z","average":50},{"timeStamp":"2026-12-14T10:01:00Z"}]}]},
+        {"name":{"value":"Network In Total"},"timeseries":[{"data":[{"timeStamp":"2026-12-14T10:00:00Z","total":6000}]}]}]})", 60);
+    assert(m.times.size() == 2 && m.values["cpu"][0] == 0.5 && std::isnan(m.values["cpu"][1]) && m.values["netin"][0] == 100);
+
+    bool failed = true;
+    assert(azure::runOutput(R"({"value":[{"code":"ComponentStatus/StdOut/succeeded","message":"hi"},
+                                          {"code":"ComponentStatus/StdErr/succeeded","message":"oops"}]})", &failed) == "hi\noops" && !failed);
+    assert(azure::runOutput(R"({"status":"Succeeded","properties":{"output":{"value":[{"code":"ProvisioningState/failed","message":"x"}]}}})", &failed) == "x" && failed);
+
+    const auto log = azure::events(QJsonDocument::fromJson(R"([
+        {"eventTimestamp":"2026-12-01T10:00:00Z","operationName":{"value":"a/start/action","localizedValue":"Start Virtual Machine"},
+         "status":{"value":"Failed"},"properties":{"statusMessage":"{\"error\":{\"message\":\"No quota.\"}}"}},
+        {"eventTimestamp":"2026-12-02T10:00:00Z","operationName":{"value":"a/write"}}])").array());
+    assert(log.size() == 2 && log[0].operation == "a/write" && log[1].status == "Failed" && log[1].message == "No quota.");
+
+    const auto hosts = azure::bastions(QJsonDocument::fromJson(R"([{"id":"/b","name":"b","sku":{"name":"Standard"},"properties":{"dnsName":"bst.example",
+        "enableTunneling":true,"ipConfigurations":[{"properties":{"subnet":{"id":"/S/v/virtualNetworks/N/subnets/AzureBastionSubnet"}}}]}}])").array());
+    assert(hosts.size() == 1 && hosts[0].tunneling && hosts[0].vnet == "/s/v/virtualnetworks/n" && hosts[0].dns == "bst.example");
 
     assert(azure::errorText(R"({"error":{"code":"AuthorizationFailed","message":"No access."}})") == "No access.");
     assert(azure::errorText(R"({"error":"invalid_grant","error_description":"AADSTS70008: Expired.\r\nTrace ID: 1"})") == "AADSTS70008: Expired.");

@@ -12,6 +12,7 @@
 #include "app/LockKeys.h"
 #include "app/Look.h"
 #include "app/MonitorWindow.h"
+#include "app/AzureGuest.h"
 #include "app/AzureSerial.h"
 #include "app/AzureView.h"
 #include "app/HyperVView.h"
@@ -240,6 +241,7 @@ static QIcon protocolIcon(const QString& label)
         {"SFTP", "folders"}, {"Android", "smartphone"}, {"Moonlight", "gamepad-2"}, {"Terminal", "terminal"}, {"Test", "image"},
         {"Telnet", "network"}, {"Serial", "usb"}, {"KVM", "monitor-cog"}};
     if (label == QLatin1String("Proxmox")) return icons::brand("proxmox-line");
+    if (label == QLatin1String("Azure")) return icons::brand("azure-line");
     for (auto [name, glyph] : glyphs)
         if (label == QLatin1String(name)) return icons::lucide(glyph);
     return {};
@@ -2867,27 +2869,49 @@ void MainWindow::openHyperVConsole(const QString& hostId, const std::string& vmI
 
 void MainWindow::openAzureConsole(const QString& key)
 {
-    for (int i = 0; i < tabs_->count(); ++i)
-        if (tabs_->widget(i)->property("azureKey").toString() == key) {
-            tabs_->setCurrentIndex(i);
-            tabs_->widget(i)->setFocus();
-            return;
+    const QString name = QStringLiteral("azure:") + key;
+    if (auto* tab = findChild<AzureGuest*>(name)) {
+        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
+            window->raise();
+            window->activateWindow();
+        } else {
+            tabs_->setCurrentIndex(tabs_->indexOf(tab));
         }
-    VmConsole* console = azure_->console(key, [this](VmConsole* console, const QString& name, const QString& address, const QUrl& url,
-                                                     const QString& token) {
-        Connection c;
-        c.protocol = Protocol::Serial;
-        c.name = name.toStdString();
-        c.host = name.toStdString();
-        TerminalView* terminal = createTerminal(c, address, {});
-        console->setProperty("address", address);
-        console->setDisplay(terminal);
-        terminal->start(std::make_unique<AzureSerial>(*terminal, url, token));
+        return;
+    }
+    AzureGuest* tab = azure_->guestTab(key, [this, key](const QString&) -> QWidget* {
+        VmConsole* console = azure_->console(key, [this](VmConsole* console, const QString& name, const QString& address, const QUrl& url,
+                                                         const QString& token) {
+            Connection c;
+            c.protocol = Protocol::Serial;
+            c.name = name.toStdString();
+            c.host = name.toStdString();
+            TerminalView* terminal = createTerminal(c, address, {});
+            connect(terminal, &TerminalView::reconnectRequested, console, &VmConsole::closeDisplay); // its button opens a new one
+            console->setProperty("address", address);
+            console->setDisplay(terminal);
+            terminal->start(std::make_unique<AzureSerial>(*terminal, url, token));
+        });
+        if (!console) return nullptr;
+        console->setProperty("protocol", protocolLabel(Protocol::Serial));
+        connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // a deleted VM's tab closes on its own
+        connect(console, &VmConsole::changed, this, [this] {
+            updateSessionActions();
+            updateStatusInfo();
+        });
+        console->follow();
+        return console;
     });
-    if (!console) return;
-    console->setProperty("azureKey", key);
-    console->setProperty("protocol", protocolLabel(Protocol::Serial));
-    addVmTab(console);
+    if (!tab) return;
+    tab->setObjectName(name);
+    tab->setProperty("protocol", QStringLiteral("Azure"));
+    connect(tab, &GuestTab::pageChanged, this, [this, tab] {
+        updateSessionActions();
+        updateStatusInfo();
+        if (!tab->consoleShown()) return;
+        if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
+    });
+    addSessionTab(tab, tab->name(), tab->name());
 }
 
 void MainWindow::openProxmoxTerminal(const QString&, QWidget* replace, const QString& name, const QString& address,

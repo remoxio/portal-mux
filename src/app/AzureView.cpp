@@ -2,16 +2,20 @@
 #include "app/Prompts.h"
 
 #include "app/AzureClient.h"
+#include "app/AzureGuest.h"
 #include "app/Icons.h"
 #include "app/Look.h"
 #include "app/PanelTree.h"
 #include "app/TreeRows.h"
 #include "app/Secrets.h"
+#include "app/WebSocketTunnel.h"
 
 #include <QAction>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QEvent>
 #include <QFormLayout>
 #include <QLabel>
@@ -20,6 +24,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
+#include <QTcpSocket>
 #include <QTreeWidget>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -37,17 +42,6 @@ static constexpr int RowRole = TreeDelegate::RowRole, ColorRole = TreeDelegate::
 static std::string keychainKey(const std::string& id) { return "azure/" + id; }
 
 static const QColor green(0x27, 0xae, 0x60), orange(0xf6, 0x74, 0x00), red(0xda, 0x44, 0x53);
-
-static QString powerText(const Vm& vm)
-{
-    if (vm.power == "running") return AzureView::tr("Running");
-    if (vm.power == "deallocated") return AzureView::tr("Deallocated");
-    if (vm.power == "stopped") return AzureView::tr("Stopped (allocated)");
-    if (vm.power == "starting") return AzureView::tr("Starting");
-    if (vm.power == "stopping") return AzureView::tr("Stopping");
-    if (vm.power == "deallocating") return AzureView::tr("Deallocating");
-    return vm.power.empty() ? AzureView::tr("State unknown") : QString::fromStdString(vm.power);
-}
 
 static bool powered(const Vm& vm)
 {
@@ -157,7 +151,7 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
         return s;
     };
     rowMenus(tree_, [this] { return selectedVm() != nullptr; },
-             {a.open, a.remote, separator(), a.start, a.restart, a.deallocate, a.powerOff, separator(), a.portal},
+             {a.open, a.remote, a.bastion, separator(), a.start, a.restart, a.deallocate, a.powerOff, separator(), a.portal},
              {signIn_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedVm()) return actions_.open->trigger();
@@ -193,14 +187,17 @@ AzureView::Actions AzureView::makeActions(QObject* owner, const Target& target)
         return [this, action](AzureClient* client, const Vm& vm) { act(client, vm, QLatin1String(action)); };
     };
     Actions a;
-    a.open = make("monitor", tr("&Console"), [this](AzureClient* client, const Vm& vm) {
+    a.open = make("monitor", tr("&Open"), [this](AzureClient* client, const Vm& vm) {
         emit openRequested(QString::fromStdString(client->account().id + "/" + vm.key()));
     });
-    a.open->setToolTip(tr("Its tab: its serial console while it runs or starts, as the Azure portal's, also when its network is broken "
-                          "(needs boot diagnostics, and a password login in the VM); a power button while it is stopped"));
+    a.open->setToolTip(tr("Its tab, as its page in the Azure portal: overview, serial console, activity log, metrics, boot diagnostics, "
+                          "run command, disks and snapshots, size, auto-shutdown, reset password"));
     a.remote = make("grid-2x2", tr("Remote &Desktop"), [this](AzureClient* client, const Vm& vm) { emit connectRequested(connectionTo(client, vm)); });
     a.remote->setToolTip(tr("Remote Desktop to a Windows VM, SSH to a Linux one, in a tab of its own: at its public address, or its "
                             "private one (through a VPN); Azure lets it in only where the VM's network security group allows it"));
+    a.bastion = make("shield", tr("Connect via &Bastion"), [this](AzureClient* client, const Vm& vm) { viaBastion(client, vm); });
+    a.bastion->setToolTip(tr("Remote Desktop or SSH through the Azure Bastion of its virtual network, as `az network bastion rdp/ssh`: also "
+                             "without a public address. The Bastion needs the Standard SKU or better, with Native client support on."));
     a.start = make("play", tr("&Start"), control("start"));
     a.restart = make("rotate-cw", tr("&Restart"), control("restart"));
     a.deallocate = make("power", tr("S&top"), control("deallocate"));
@@ -241,7 +238,7 @@ VmConsole* AzureView::console(const QString& key, std::function<void(VmConsole*,
             return s;
         }
         s.name = QString::fromStdString(vm->name);
-        s.state = powerText(*vm);
+        s.state = azure::powerText(*vm);
         s.startable = vm->power == "deallocated" || vm->power == "stopped";
         const bool on = vm->power == "running" || vm->power == "starting"; // the serial console shows it boot
         s.text = vm->power == "deallocated" ? tr("Deallocated: Azure doesn't charge for its compute. The button starts it.")
@@ -270,17 +267,29 @@ VmConsole* AzureView::console(const QString& key, std::function<void(VmConsole*,
     *self = console;
     if (const Vm* vm = find(key).second) console->setWindowTitle(QString::fromStdString(vm->name));
     connect(client, &AzureClient::changed, console, &VmConsole::follow);
-    connect(client, &QObject::destroyed, console, &VmConsole::closeRequested);
-    const Actions a = makeActions(console, [this, key] { return find(key); });
-    auto* separator = new QAction(console);
+    return console;
+}
+
+AzureGuest* AzureView::guestTab(const QString& key, GuestTab::MakeConsole makeConsole)
+{
+    AzureClient* client = find(key).first;
+    if (!client || !find(key).second) return nullptr;
+    const std::string vmKey = key.section(QLatin1Char('/'), 1).toStdString();
+    auto* tab = new AzureGuest(client, vmKey, std::move(makeConsole));
+    connect(client, &QObject::destroyed, tab, &QObject::deleteLater); // its account was removed
+    connect(client, &AzureClient::changed, tab, [client, vmKey, tab] {
+        if (client->loaded() && !client->vm(vmKey)) tab->deleteLater(); // deleted
+    });
+    const Actions a = makeActions(tab, [this, key] { return find(key); });
+    auto* separator = new QAction(tab);
     separator->setSeparator(true);
-    console->addActions({a.start, a.restart, a.deallocate, a.powerOff, separator, a.remote, a.portal});
+    tab->addActions({a.start, a.restart, a.deallocate, a.powerOff, separator, a.remote, a.bastion, a.portal});
     auto update = [this, a, key] { updateActions(a, find(key).second); };
-    connect(client, &AzureClient::changed, console, update);
+    connect(client, &AzureClient::changed, tab, update);
     update();
     ++following_;
-    connect(console, &QObject::destroyed, this, [this] { --following_; });
-    return console;
+    connect(tab, &QObject::destroyed, this, [this] { --following_; });
+    return tab;
 }
 
 bool AzureView::event(QEvent* event)
@@ -462,7 +471,7 @@ void AzureView::rebuild()
                 item.state = running ? "play" : busy ? "hourglass" : vm.power == "deallocated" || vm.power == "stopped" ? "square" : "circle-question-mark";
                 item.mark = running ? green : busy || vm.power == "stopped" ? orange : grey; // stopped, not deallocated: still billed
                 row->setData(0, RowRole, QVariant::fromValue(item));
-                QString vmTip = tr("%1 · %2").arg(powerText(vm), QString::fromStdString(vm.size));
+                QString vmTip = tr("%1 · %2").arg(azure::powerText(vm), QString::fromStdString(vm.size));
                 vmTip += tr("\n%1 · resource group %2 · %3").arg(QString::fromStdString(vm.os), QString::fromStdString(vm.resourceGroup),
                                                                  QString::fromStdString(vm.location));
                 if (!vm.admin.empty()) vmTip += tr("\nAdministrator: %1").arg(QString::fromStdString(vm.admin));
@@ -520,6 +529,8 @@ void AzureView::updateActions(const Actions& a, const Vm* vm) const
     a.remote->setText(windows ? tr("Remote &Desktop") : tr("&SSH"));
     a.remote->setIcon(icons::lucide(windows ? "grid-2x2" : "square-terminal"));
     a.remote->setEnabled(running && !address(*vm).empty());
+    a.bastion->setText(windows ? tr("Remote Desktop via &Bastion") : tr("SSH via &Bastion"));
+    a.bastion->setEnabled(running && !vm->subnet.empty());
     a.start->setEnabled(off);
     a.restart->setEnabled(running);
     a.deallocate->setEnabled(vm && vm->power != "deallocated" && vm->power != "deallocating");
@@ -541,4 +552,74 @@ void AzureView::serialConsole(const QString& key, Serial ready)
 void AzureView::act(AzureClient* client, const Vm& vm, const QString& action)
 {
     client->control(vm, action, [this, name = vm.name](const QString& error) { emit message(tr("%1: %2").arg(QString::fromStdString(name), error)); });
+}
+
+// as `az network bastion tunnel`: a local port whose connections each go through the Bastion with a token of their own
+void AzureView::viaBastion(AzureClient* client, const Vm& vm)
+{
+    const QString key = QString::fromStdString(client->account().id + "/" + vm.key()), name = QString::fromStdString(vm.name);
+    const QString vnet = azure::vnetOf(QString::fromStdString(vm.subnet)), sub = QString::fromStdString(vm.subscription);
+    auto failed = [this, name](const QString& error) { QMessageBox::warning(this, tr("Azure Bastion"), tr("%1: %2").arg(name, error)); };
+    const QPointer<AzureClient> alive = client;
+    client->list(QStringLiteral("/subscriptions/%1/providers/Microsoft.Network/bastionHosts?api-version=2024-05-01").arg(sub), [=, this](const QJsonArray& value) {
+        if (!alive) return;
+        const std::vector<azure::Bastion> all = azure::bastions(value);
+        auto use = [=, this](const azure::Bastion& b) {
+            if (!alive) return;
+            const Vm* now = alive->vm(key.section(QLatin1Char('/'), 1).toStdString());
+            if (!now) return;
+            if (b.sku == QLatin1String("Basic") || b.sku == QLatin1String("Developer"))
+                return failed(tr("Bastion %1 is %2: only Standard and Premium let a client connect. The Azure portal → the Bastion → Configuration.").arg(b.name, b.sku));
+            if (!b.tunneling)
+                return failed(tr("Bastion %1 doesn't let clients connect: the Azure portal → the Bastion → Configuration → Native client support.").arg(b.name));
+            const bool windows = now->os == "Windows";
+            const int port = windows ? 3389 : 22;
+            WebSocketTunnel*& tunnel = bastions_[key];
+            if (tunnel && tunnel->property("dns").toString() != b.dns) {
+                tunnel->deleteLater();
+                tunnel = nullptr;
+            }
+            if (!tunnel) {
+                const QString vmId = QString::fromStdString(now->id), dns = b.dns;
+                auto node = std::make_shared<QString>();
+                tunnel = new WebSocketTunnel([alive, vmId, dns, port, node](QTcpSocket* tcp, std::function<void(QNetworkRequest)> open, std::function<void(QString)> fail) {
+                    if (!alive) return fail(tr("The Azure account was removed."));
+                    alive->bastionToken(dns, vmId, port, *node, [alive, dns, node, socket = QPointer<QTcpSocket>(tcp), open](const AzureClient::BastionToken& t) {
+                        *node = t.node;
+                        if (!alive) return;
+                        if (!socket) return alive->bastionDone(dns, t); // the client went meanwhile
+                        QObject::connect(socket, &QObject::destroyed, alive, [alive, dns, t] {
+                            if (alive) alive->bastionDone(dns, t);
+                        });
+                        open(QNetworkRequest(QUrl(AzureClient::bastionUrl(dns, QStringLiteral("/webtunnelv2/%1?X-Node-Id=%2").arg(t.token, t.node)))));
+                    }, fail);
+                }, this);
+                tunnel->setProperty("dns", b.dns);
+                if (!tunnel->isListening()) {
+                    delete tunnel;
+                    bastions_.erase(key);
+                    return failed(tr("No local port for the tunnel."));
+                }
+                connect(tunnel, &WebSocketTunnel::failed, this, [this, name](const QString& message) { emit this->message(tr("%1 via Bastion: %2").arg(name, message)); });
+                connect(alive, &QObject::destroyed, tunnel, &QObject::deleteLater);
+            }
+            rdc::Connection c = connectionTo(alive, *now);
+            c.name = tr("%1 (Bastion)").arg(name).toStdString();
+            c.host = "127.0.0.1";
+            c.port = tunnel->serverPort();
+            c.options["address"] = tr("%1 · via Bastion %2").arg(accountName(alive->account()), b.name).toStdString();
+            emit connectRequested(c);
+        };
+        for (const azure::Bastion& b : all)
+            if (b.vnet == vnet) return use(b);
+        // else one in a virtual network peered with its own, as Bastion allows
+        alive->call("GET", vnet + QStringLiteral("?api-version=2024-05-01"), {}, [=](const QByteArray& body) {
+            QStringList peers;
+            for (const QJsonValue& p : QJsonDocument::fromJson(body).object().value(QLatin1String("properties")).toObject().value(QLatin1String("virtualNetworkPeerings")).toArray())
+                peers << p.toObject().value(QLatin1String("properties")).toObject().value(QLatin1String("remoteVirtualNetwork")).toObject().value(QLatin1String("id")).toString().toLower();
+            for (const azure::Bastion& b : all)
+                if (peers.contains(b.vnet)) return use(b);
+            failed(tr("No Azure Bastion in its virtual network %1 or one peered with it, in this subscription.").arg(azure::idPart(vnet, QStringLiteral("virtualNetworks"))));
+        }, failed);
+    }, failed);
 }

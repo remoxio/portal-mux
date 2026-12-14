@@ -41,6 +41,20 @@ public:
     // its serial console's websocket, and the token to send it first
     void serialConsole(const azure::Vm& vm, std::function<void(QUrl url, QString token)> done, Fail onFail);
 
+    // a VM tab's calls; path: after armUrl(), with its api-version; body: JSON or empty
+    using Done = std::function<void(const QByteArray& body)>;
+    void call(const QByteArray& method, const QString& path, const QByteArray& body, Done done, Fail onFail);
+    void run(const QByteArray& method, const QString& path, const QByteArray& body, Done done, Fail onFail); // waits for its long-running operation
+    void list(const QString& path, std::function<void(QJsonArray)> done, Fail onFail); // all pages
+    void fetch(const QUrl& url, Done done, Fail onFail); // a link with its own access (boot diagnostics' blobs): no sign-in sent
+    // Azure Bastion's native client tunnel, as `az network bastion tunnel`: a token for one connection to the VM's port
+    struct BastionToken {
+        QString token, node;
+    };
+    void bastionToken(const QString& dns, const QString& vmId, int port, const QString& node, std::function<void(BastionToken)> done, Fail onFail);
+    void bastionDone(const QString& dns, const BastionToken& token); // the connection ended
+    static QString bastionUrl(const QString& dns, const QString& path); // https, or http while armUrl() is (tests)
+
 signals:
     void changed();                                // its VMs, its state, or the account (who signed in)
     void tokenChanged(const QString& refreshToken); // to keep
@@ -51,7 +65,15 @@ private:
         QString message;
     };
     using Failed = std::function<void(const Error&)>;
-    void send(const QByteArray& method, const QString& url, Failed failed, std::function<void(QByteArray)> done, bool retried = false);
+    struct Answer {
+        QByteArray body;
+        int status = 0;
+        QString operation, location; // a long-running operation's
+    };
+    void send(const QByteArray& method, const QString& url, const QByteArray& body, Failed failed, std::function<void(const Answer&)> done,
+              bool retried = false);
+    void poll(const QString& operation, const QString& location, Done done, Failed failed);
+    Failed failing(Fail onFail);
     void getAll(const QString& url, std::function<void(QJsonArray)> done, Failed failed, QJsonArray before = {});
     void renew(std::function<void()> then, Failed failed);
     void redeem(const QByteArray& form, Failed failed, std::function<void()> then);
