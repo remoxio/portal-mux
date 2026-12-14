@@ -283,7 +283,12 @@ KvmGuest* VmView::guestTab(LibvirtVms* host, const std::string& uuid, GuestTab::
         if (host->connected() && !find()) tab->deleteLater(); // it was undefined
     });
     const Actions a = makeActions(tab, [host, find] { return std::pair<LibvirtVms*, const Vm*>(host, find()); });
-    tab->addActions({a.start, a.pause, a.shutdown, a.reboot, a.save, a.forceOff, a.reset});
+    auto line = [tab] { // the row menu's groups
+        auto* s = new QAction(tab);
+        s->setSeparator(true);
+        return s;
+    };
+    tab->addActions({a.start, a.pause, line(), a.shutdown, a.reboot, a.save, line(), a.forceOff, a.reset, line(), a.clone, a.remove});
     auto update = [this, a, host, find] { updateActions(a, host, find()); };
     connect(host, &LibvirtVms::changed, tab, update);
     update();

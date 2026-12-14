@@ -266,7 +266,13 @@ ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget
         if (c && !guest && c->problem() == Problem::None && !c->resources().guests.empty()) tab->deleteLater(); // it was removed
     });
     const Actions a = makeActions(tab, [this, key] { return find(key); });
-    tab->addActions({a.start, a.suspend, a.resume, a.hibernate, a.shutdown, a.reboot, a.stop});
+    auto line = [tab] { // the row menu's groups
+        auto* s = new QAction(tab);
+        s->setSeparator(true);
+        return s;
+    };
+    tab->addActions({a.start, a.suspend, a.resume, a.hibernate, line(), a.shutdown, a.reboot, line(), a.stop, a.reset, line(), a.migrate,
+                     a.clone, a.toTemplate, a.destroy});
     auto update = [this, a, key] { updateActions(a, find(key).second); };
     connect(client, &ProxmoxClient::resourcesChanged, tab, update);
     update();

@@ -266,7 +266,12 @@ VmConsole* HyperVView::console(const QString& hostId, const std::string& vmId, s
         if (id == hostId) console->startFailed();
     });
     const Actions a = makeActions(console, [this, hostId, vmId] { return find(hostId, vmId); });
-    console->addActions({a.start, a.pause, a.shutdown, a.reboot, a.turnOff});
+    auto line = [console] { // the row menu's groups
+        auto* s = new QAction(console);
+        s->setSeparator(true);
+        return s;
+    };
+    console->addActions({a.start, a.pause, line(), a.shutdown, a.reboot, a.save, line(), a.turnOff, a.reset});
     auto update = [this, a, hostId, vmId] {
         const auto [host, vm] = find(hostId, vmId);
         updateActions(a, host, vm);
