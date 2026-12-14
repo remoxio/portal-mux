@@ -79,6 +79,7 @@ void VmConsole::follow()
                      : closed_          ? tr("Running. The button opens its console.")
                      : !shown_.isEmpty() ? tr("Running. Opening its console…")
                                          : s->text);
+    button_->setIcon(icons::lucide(shown_.isEmpty() ? "power" : shown_ == QLatin1String("serial") ? "square-terminal" : "monitor")); // running: its console
     button_->setEnabled(!starting_ && (s->startable || !shown_.isEmpty()));
     button_->setToolTip(shown_.isEmpty() ? tr("Start") : tr("Open its console"));
     button_->setAccessibleName(button_->toolTip());
