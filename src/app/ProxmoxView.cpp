@@ -565,7 +565,8 @@ void ProxmoxView::rebuild()
                 row.graph = running;
                 if (running) row.cpu = history(g.key());
                 guest->setData(0, RowRole, QVariant::fromValue(row));
-                QString guestTip = QStringLiteral("%1 %2 · %3").arg(g.isTemplate ? tr("Template") : g.type == "lxc" ? tr("Container") : tr("VM"))
+                QString guestTip = QStringLiteral("%1\n%2 %3 · %4").arg(QString::fromStdString(g.name), // the row may cut it short
+                                                                       g.isTemplate ? tr("Template") : g.type == "lxc" ? tr("Container") : tr("VM"))
                                        .arg(g.vmid).arg(guestState(g));
                 if (running) guestTip += tr("\nCPU %1% · RAM %2 of %3 GiB").arg(qRound(g.cpu * 100)).arg(gib(g.mem), gib(g.maxmem)) +
                                          QLatin1Char('\n') + graphTip;

@@ -457,7 +457,7 @@ void AzureView::rebuild()
                                                                           : hide    ? tr("%1 of %n running", nullptr, int(count)).arg(on)
                                                                                     : tr("%n VM(s)", nullptr, int(count)),
                                                                           !enabled}));
-            subscription->setToolTip(0, tr("Subscription %1 · %2").arg(QString::fromStdString(s.id), QString::fromStdString(s.state)));
+            subscription->setToolTip(0, tr("%1\nSubscription %2 · %3").arg(QString::fromStdString(s.name), QString::fromStdString(s.id), QString::fromStdString(s.state)));
             for (const Vm& vm : client->vms()) {
                 if (!in(vm) || (hide && !powered(vm))) continue;
                 if (!find.isEmpty() && !subscriptionHit && !hit(vm.name) && !hit(vm.size) && !hit(vm.resourceGroup)) continue;
@@ -470,7 +470,7 @@ void AzureView::rebuild()
                 item.state = running ? "play" : busy ? "hourglass" : vm.power == "deallocated" || vm.power == "stopped" ? "square" : "circle-question-mark";
                 item.mark = running ? green : busy || vm.power == "stopped" ? orange : grey; // stopped, not deallocated: still billed
                 row->setData(0, RowRole, QVariant::fromValue(item));
-                QString vmTip = tr("%1 · %2").arg(azure::powerText(vm), QString::fromStdString(vm.size));
+                QString vmTip = tr("%1\n%2 · %3").arg(QString::fromStdString(vm.name), azure::powerText(vm), QString::fromStdString(vm.size));
                 vmTip += tr("\n%1 · resource group %2 · %3").arg(QString::fromStdString(vm.os), QString::fromStdString(vm.resourceGroup),
                                                                  QString::fromStdString(vm.location));
                 if (!vm.admin.empty()) vmTip += tr("\nAdministrator: %1").arg(QString::fromStdString(vm.admin));
