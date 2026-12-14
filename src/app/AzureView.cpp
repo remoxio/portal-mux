@@ -464,9 +464,7 @@ void AzureView::rebuild()
                 const bool running = vm.power == "running", busy = vm.power == "starting" || vm.power == "stopping" || vm.power == "deallocating";
                 auto* row = new QTreeWidgetItem(subscription, {QString::fromStdString(vm.name)});
                 row->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(vm.key()));
-                QString size = QString::fromStdString(vm.size);
-                if (size.startsWith(QLatin1String("Standard_"))) size.remove(0, int(qstrlen("Standard_")));
-                TreeRow item{TreeRow::Item, "monitor", QString::fromStdString(vm.name), size, !running && !busy};
+                TreeRow item{TreeRow::Item, "monitor", QString::fromStdString(vm.name), {}, !running && !busy};
                 item.state = running ? "play" : busy ? "hourglass" : vm.power == "deallocated" || vm.power == "stopped" ? "square" : "circle-question-mark";
                 item.mark = running ? green : busy || vm.power == "stopped" ? orange : grey; // stopped, not deallocated: still billed
                 row->setData(0, RowRole, QVariant::fromValue(item));

@@ -16,7 +16,6 @@
 #include <libvirt/virterror.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdlib>
 #include <thread>
 #include <bit>
@@ -73,12 +72,6 @@ struct LibvirtVms::Worker {
     std::string error;
     bool opening = false;
     int timer = -1;
-    int statsTimer = -1;
-    struct Sample {
-        unsigned long long cpuTime; // ns
-        std::chrono::steady_clock::time_point at;
-    };
-    std::map<std::string, Sample> last;
     virConnectPtr conn = nullptr;
     int lifecycle = -1;
     bool lost = false;     // libvirt closed the connection: cleaned up and reopened by the timer
@@ -146,36 +139,6 @@ struct LibvirtVms::Worker {
         lost = false;
     }
 
-    // CPU time delta over wall time times vCPUs
-    void sample()
-    {
-        if (!conn || lost) return;
-        virDomainPtr* domains = nullptr;
-        const int n = virConnectListAllDomains(conn, &domains, VIR_CONNECT_LIST_DOMAINS_ACTIVE);
-        if (n < 0) return;
-        const auto now = std::chrono::steady_clock::now();
-        std::map<std::string, Sample> seen;
-        for (int i = 0; i < n; ++i) {
-            char uuid[VIR_UUID_STRING_BUFLEN] = {};
-            virDomainInfo info{};
-            if (virDomainGetUUIDString(domains[i], uuid) == 0 && virDomainGetInfo(domains[i], &info) == 0 && info.nrVirtCpu > 0) {
-                if (const auto it = last.find(uuid); it != last.end() && info.cpuTime >= it->second.cpuTime) {
-                    const double wall = std::chrono::duration<double, std::nano>(now - it->second.at).count();
-                    const double used = double(info.cpuTime - it->second.cpuTime);
-                    std::deque<float>& history = owner->cpu_[uuid];
-                    history.push_back(wall > 0 ? float(std::clamp(100.0 * used / (wall * info.nrVirtCpu), 0.0, 100.0)) : 0.f);
-                    if (history.size() > 40) history.pop_front();
-                }
-                seen[uuid] = {info.cpuTime, now};
-            }
-            virDomainFree(domains[i]);
-        }
-        std::free(domains);
-        last = std::move(seen);
-        std::erase_if(owner->cpu_, [this](const auto& entry) { return !last.count(entry.first); });
-        emit owner->statsChanged();
-    }
-
     void refresh()
     {
         virDomainPtr* domains = nullptr;
@@ -224,7 +187,6 @@ LibvirtVms::LibvirtVms(QString name, std::string uri, QObject* parent)
     w->tunnel = sshTarget(w->uri);
     w->tunnelKey = QUrlQuery(QUrl(QString::fromStdString(w->uri))).queryItemValue(QStringLiteral("keyfile"), QUrl::FullyDecoded).toStdString();
     w->timer = virEventAddTimeout(5000, [](int, void* self) { static_cast<Worker*>(self)->connect(); }, w, nullptr);
-    w->statsTimer = virEventAddTimeout(2000, [](int, void* self) { static_cast<Worker*>(self)->sample(); }, w, nullptr);
     w->connect();
 }
 
@@ -232,7 +194,6 @@ LibvirtVms::~LibvirtVms()
 {
     worker_->disconnect(); // an open still under way closes its connection when it finds us gone
     virEventRemoveTimeout(worker_->timer);
-    virEventRemoveTimeout(worker_->statsTimer);
 }
 
 std::vector<Connection> LibvirtVms::connections() const
@@ -241,12 +202,6 @@ std::vector<Connection> LibvirtVms::connections() const
     for (const Vm& vm : vms_)
         if (vm.display) displays.push_back(*vm.display);
     return displays;
-}
-
-const std::deque<float>* LibvirtVms::cpu(const std::string& uuid) const
-{
-    const auto it = cpu_.find(uuid);
-    return it == cpu_.end() ? nullptr : &it->second;
 }
 
 std::unique_ptr<rdc::TerminalSession> LibvirtVms::serialConsole(const std::string& uuid, rdc::TerminalListener& listener) const

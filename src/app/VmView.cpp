@@ -301,7 +301,6 @@ LibvirtVms* VmView::addHost(const QString& name, const std::string& uri)
     hosts_.push_back(host);
     connect(host, &LibvirtVms::changed, this, &VmView::rebuild);
     connect(host, &LibvirtVms::changed, this, &VmView::vmsChanged);
-    connect(host, &LibvirtVms::statsChanged, this, &VmView::rebuild); // its CPU graphs
     connect(host, &LibvirtVms::failed, this, [this](const QString&, const QString& name, const QString& text) {
         QMessageBox::warning(this, tr("Virtual machine"), name.isEmpty() ? text : tr("%1: %2").arg(name, text));
     });
@@ -565,14 +564,11 @@ void VmView::rebuild()
             case State::Other: row.state = "circle-question-mark"; break;
             }
             row.mark = running ? green : busy ? orange : vm.state == State::Crashed || vm.state == State::Other ? red : grey;
-            row.graph = running;
-            if (const std::deque<float>* cpu = host->cpu(vm.uuid); cpu && running) row.cpu.assign(cpu->begin(), cpu->end());
             item->setData(0, RowRole, QVariant::fromValue(row));
             QString vmTip = name + QLatin1Char('\n') + stateText(vm.state);
             if (const auto& d = vm.display)
                 vmTip += QStringLiteral("\n%1://%2:%3").arg(QLatin1String(protocolName(d->protocol)), QString::fromStdString(d->host))
                              .arg(d->port > 0 ? d->port : d->number("tlsPort"));
-            if (running) vmTip += QLatin1Char('\n') + tr("The graph: its CPU use over the last 80 seconds");
             item->setToolTip(0, vmTip);
             if (host == keepHost && vm.uuid == keep) tree_->setCurrentItem(item);
         }

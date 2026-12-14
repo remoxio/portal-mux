@@ -5,8 +5,6 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 
-#include <chrono>
-#include <deque>
 #include <functional>
 #include <map>
 
@@ -35,7 +33,6 @@ public:
     enum class Problem { None, NoSecret, Refused, Certificate, Unreachable, Other };
     Problem problem() const { return problem_; }
     bool loaded() const { return loaded_; } // the last refresh listed the cluster
-    const std::deque<float>* cpu(const std::string& key) const; // percent, one per refresh; key: a guest's, or "node/<name>"
 
     void refresh();
     void retry(); // also asks about an untrusted certificate again
@@ -74,8 +71,6 @@ private:
     QString ticket_, csrf_;
     QNetworkAccessManager network_;
     proxmox::Resources resources_;
-    std::map<std::string, std::deque<float>> cpu_;
-    std::chrono::steady_clock::time_point sampled_;
     QString lastError_;
     Problem problem_ = Problem::None;
     bool loaded_ = false;

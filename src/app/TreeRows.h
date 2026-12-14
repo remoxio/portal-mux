@@ -17,12 +17,10 @@ class QObject;
 struct TreeRow {
     enum Kind { Header, Group, Item } kind = Item; // a server or account, a node or subscription, a guest or VM
     const char* icon = "monitor"; // Lucide
-    QString name, right;          // right: an item's ID or size, a group's note
+    QString name, right;          // right: a group's note
     bool dim = false;
     const char* state = nullptr;  // an item's state icon
     QColor mark;                  // its colour, a header's dot
-    bool graph = false;           // a CPU graph of `cpu`
-    std::vector<float> cpu;       // percent, the newest last
 };
 
 // An indented tree with chevrons on the left; a hint row has no TreeRow, its text colour in ColorRole; the selected row's … opens its menu

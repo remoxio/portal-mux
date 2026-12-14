@@ -7,7 +7,6 @@
 
 #include <QObject>
 
-#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -40,8 +39,6 @@ public:
     const QString& name() const { return name_; }
     bool remote() const;
     QString lastError() const; // why it isn't connected
-    // Guest CPU use in % of its vCPUs, every 2 s, oldest first; null if not running
-    const std::deque<float>* cpu(const std::string& uuid) const;
 
     static bool allowed(Action action, State state);
     std::unique_ptr<rdc::TerminalSession> serialConsole(const std::string& uuid, rdc::TerminalListener& listener) const; // null: unreachable
@@ -129,7 +126,6 @@ public:
 
 signals:
     void changed();
-    void statsChanged();
     void failed(const QString& uuid, const QString& name, const QString& message);
 
 private:
@@ -138,5 +134,4 @@ private:
     std::unique_ptr<Worker> worker_;
     QString name_;
     std::vector<Vm> vms_;
-    std::map<std::string, std::deque<float>> cpu_;
 };

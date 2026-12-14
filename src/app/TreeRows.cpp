@@ -1,7 +1,6 @@
 #include "app/TreeRows.h"
 
 #include "app/Icons.h"
-#include "app/Look.h"
 
 #include <QAction>
 #include <QApplication>
@@ -61,27 +60,15 @@ void TreeDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const 
     icons::lucide(row.icon, muted ? dim : text).paint(p, QRect(left, cy - 8, 16, 16));
     left += 22;
     const QRect slot(right - 15, cy - 8, 16, 16); // a state icon's, a header's dot
-    const QColor normal = selected ? text : opt.palette.color(QPalette::Highlight); // a bar's or graph's below 75%
     if (row.kind == TreeRow::Header) {
         p->setRenderHint(QPainter::Antialiasing);
         p->setPen(Qt::NoPen);
         p->setBrush(row.mark);
         p->drawEllipse(QRectF(slot).center(), 4, 4);
         right = slot.left() - 6;
-    } else if (row.kind == TreeRow::Group && row.graph) { // in its items' graph column
-        right = slot.left() - 8 - opt.fontMetrics.horizontalAdvance(QStringLiteral("0000")) - 8;
     } else if (row.kind == TreeRow::Item) {
         if (row.state) icons::lucide(row.state, selected ? text : row.mark).paint(p, slot);
         right = slot.left() - 8;
-        const int w = std::max(opt.fontMetrics.horizontalAdvance(QStringLiteral("0000")), opt.fontMetrics.horizontalAdvance(row.right));
-        p->setPen(dim);
-        p->drawText(QRect(right - w + 1, opt.rect.top(), w, opt.rect.height()), Qt::AlignRight | Qt::AlignVCenter, row.right);
-        right -= w + 8;
-    }
-    if (row.graph) { // coloured by the newest sample
-        const QRect graph(right - 35, cy - 7, 36, 14);
-        paintCpuGraph(p, graph, row.cpu, dim, look::usageColor(row.cpu.empty() ? 0 : row.cpu.back() / 100.0, normal));
-        right = graph.left() - 8;
     }
     if (!row.right.isEmpty() && row.kind == TreeRow::Group) {
         p->setPen(dim);

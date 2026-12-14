@@ -37,7 +37,6 @@ void ProxmoxClient::fail(Problem problem, const QString& message, const Fail& on
 {
     lastError_ = message;
     problem_ = problem;
-    cpu_.clear();
     loaded_ = false;
     emit failed(message);
     if (onFail) onFail(message);
@@ -167,20 +166,6 @@ void ProxmoxClient::refresh()
         problem_ = Problem::None;
         loaded_ = true;
         rejected_ = false;
-        const auto now = std::chrono::steady_clock::now();
-        if (now - sampled_ > std::chrono::seconds(15)) cpu_.clear(); // not polled meanwhile: the graph would bridge the gap
-        sampled_ = now;
-        std::map<std::string, std::deque<float>> cpu;
-        auto sample = [&](const std::string& key, double value) {
-            std::deque<float>& history = cpu[key] = std::move(cpu_[key]);
-            history.push_back(float(std::clamp(value * 100, 0.0, 100.0)));
-            if (history.size() > 40) history.pop_front();
-        };
-        for (const proxmox::Node& n : resources_.nodes)
-            if (n.online) sample("node/" + n.name, n.cpu);
-        for (const Guest& g : resources_.guests)
-            if (g.status == "running") sample(g.key(), g.cpu);
-        cpu_ = std::move(cpu);
         emit resourcesChanged();
     });
 }
@@ -189,12 +174,6 @@ void ProxmoxClient::retry()
 {
     asked_ = false;
     refresh();
-}
-
-const std::deque<float>* ProxmoxClient::cpu(const std::string& key) const
-{
-    const auto it = cpu_.find(key);
-    return it == cpu_.end() ? nullptr : &it->second;
 }
 
 void ProxmoxClient::control(const Guest& guest, const QString& action, Fail onFail, const QByteArray& body)

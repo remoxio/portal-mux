@@ -498,7 +498,6 @@ void ProxmoxView::rebuild()
     const QTreeWidgetItem* current = tree_->currentItem();
     const QString keep = current ? current->data(0, KeyRole).toString() : QString();
     tree_->clear();
-    const QString graphTip = tr("The graph: its CPU use over the last 200 seconds");
     const QString find = search_->text().trimmed();
     auto hit = [&find](const QString& text) { return !find.isEmpty() && text.contains(find, Qt::CaseInsensitive); };
     const bool filtered = hideStopped_->isChecked() || !showVms_->isChecked() || !showCts_->isChecked() || !showTemplates_->isChecked();
@@ -524,24 +523,17 @@ void ProxmoxView::rebuild()
             hint->setData(0, ColorRole, state.color);
             hint->setToolTip(0, tip);
         }
-        auto history = [client](const std::string& key) {
-            const std::deque<float>* cpu = client->cpu(key);
-            return cpu ? std::vector<float>(cpu->begin(), cpu->end()) : std::vector<float>();
-        };
         const bool serverHit = hit(QString::fromStdString(s.name));
         for (const proxmox::Node& n : client->problem() == Problem::None ? client->resources().nodes : std::vector<proxmox::Node>()) {
             const bool nodeHit = serverHit || hit(QString::fromStdString(n.name));
             auto* node = new QTreeWidgetItem(server, {QString::fromStdString(n.name)});
             node->setData(0, KeyRole, QStringLiteral("node:%1/%2").arg(id, QString::fromStdString(n.name)));
             TreeRow nodeRow{TreeRow::Group, "server", QString::fromStdString(n.name), n.online ? QString() : tr("Offline"), !n.online};
-            nodeRow.graph = n.online;
-            if (n.online) nodeRow.cpu = history("node/" + n.name);
             node->setData(0, RowRole, QVariant::fromValue(nodeRow));
             QString nodeTip = tr("Node %1 · %2").arg(QString::fromStdString(n.name), n.online ? tr("online") : tr("offline"));
             if (n.online)
                 nodeTip += tr("\nCPU %1% of %2 · RAM %3 of %4 GiB · up %5").arg(qRound(n.cpu * 100)).arg(n.maxcpu).arg(gib(n.mem), gib(n.maxmem),
-                                                                                                          uptimeText(n.uptime)) +
-                           tr("\nThe graph: its CPU use over the last 200 seconds");
+                                                                                                          uptimeText(n.uptime));
             node->setToolTip(0, nodeTip);
             for (const Guest& g : client->resources().guests) {
                 if (g.node != n.name) continue;
@@ -553,7 +545,8 @@ void ProxmoxView::rebuild()
                 if (!find.isEmpty() && !nodeHit && !hit(name) && !hit(vmid)) continue;
                 auto* guest = new QTreeWidgetItem(node, {vmid + QLatin1Char(' ') + name});
                 guest->setData(0, KeyRole, id + QLatin1Char('/') + QString::fromStdString(g.key()));
-                TreeRow row{TreeRow::Item, g.isTemplate ? "copy" : g.type == "lxc" ? "box" : "monitor", name, vmid, !running && !paused && !starting};
+                TreeRow row{TreeRow::Item, g.isTemplate ? "copy" : g.type == "lxc" ? "box" : "monitor", vmid + QStringLiteral(" - ") + name, {},
+                            !running && !paused && !starting};
                 row.state = g.isTemplate ? nullptr
                             : running    ? "play"
                             : paused     ? "pause"
@@ -562,14 +555,11 @@ void ProxmoxView::rebuild()
                             : g.status == "stopped" ? "square"
                                                     : "circle-question-mark";
                 row.mark = running ? green : paused || starting ? orange : g.status == "stopped" ? grey : red;
-                row.graph = running;
-                if (running) row.cpu = history(g.key());
                 guest->setData(0, RowRole, QVariant::fromValue(row));
                 QString guestTip = QStringLiteral("%1\n%2 %3 · %4").arg(QString::fromStdString(g.name), // the row may cut it short
                                                                        g.isTemplate ? tr("Template") : g.type == "lxc" ? tr("Container") : tr("VM"))
                                        .arg(g.vmid).arg(guestState(g));
-                if (running) guestTip += tr("\nCPU %1% · RAM %2 of %3 GiB").arg(qRound(g.cpu * 100)).arg(gib(g.mem), gib(g.maxmem)) +
-                                         QLatin1Char('\n') + graphTip;
+                if (running) guestTip += tr("\nCPU %1% · RAM %2 of %3 GiB").arg(qRound(g.cpu * 100)).arg(gib(g.mem), gib(g.maxmem));
                 guest->setToolTip(0, guestTip);
             }
             if (!find.isEmpty() && !nodeHit && node->childCount() == 0) delete node;
