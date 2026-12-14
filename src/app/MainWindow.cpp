@@ -901,6 +901,9 @@ MainWindow::MainWindow(QWidget* parent)
     applyToolBarStyle();
     body_->installEventFilter(this);
     activityBar_->installEventFilter(this);
+    overlayGrip_ = new QWidget(body_);
+    overlayGrip_->setCursor(Qt::SizeHorCursor);
+    overlayGrip_->hide();
     if (restoreGeometry(settings_->value(QStringLiteral("window/geometry")).toByteArray()))
         setWindowState(windowState() & ~Qt::WindowFullScreen);
 
@@ -1697,8 +1700,18 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
     }
     if (sidebarMode_ == SidebarMode::Overlay) {
         const auto* w = qobject_cast<QWidget*>(watched);
+        if (w == overlayGrip_ && event->type() == QEvent::MouseButtonPress) return true; // else it reaches the body: a click outside
+        if (w == overlayGrip_ && event->type() == QEvent::MouseMove) {
+            const auto* move = static_cast<QMouseEvent*>(event);
+            if (move->buttons() & Qt::LeftButton) {
+                const int x = body_->mapFrom(this, move->scenePosition().toPoint()).x() - activityBar_->width();
+                panelWidth_ = std::max(views_->minimumSizeHint().width(), std::min(x, body_->width() - activityBar_->width()));
+                applySidebarLayout();
+            }
+            return true;
+        }
         const bool outside = w && w->window() == this && w != views_ && !views_->isAncestorOf(w) && w != activityBar_ &&
-                             !activityBar_->isAncestorOf(w);
+                             !activityBar_->isAncestorOf(w) && w != overlayGrip_;
         if ((event->type() == QEvent::MouseButtonPress && outside) ||
             (event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape && w &&
              views_->isAncestorOf(w) && w != filter_))
@@ -3496,10 +3509,13 @@ void MainWindow::applySidebarLayout()
     const bool shown = sidebarAction_->isChecked() && !isFullScreen();
     activityBar_->setVisible(shown);
     views_->setVisible(shown && sidebarMode_ != SidebarMode::Collapsed);
+    overlayGrip_->setVisible(views_->isVisible() && sidebarMode_ == SidebarMode::Overlay);
     if (sidebarMode_ == SidebarMode::Overlay) {
         const int top = body_->layout()->contentsMargins().top();
         views_->setGeometry(activityBar_->width(), top, std::min(panelWidth_, body_->width() - activityBar_->width()), body_->height() - top);
         views_->raise();
+        overlayGrip_->setGeometry(views_->geometry().right() - 2, top, 5, views_->height());
+        overlayGrip_->raise();
     }
     if (isVisible()) applySidebar();
 }

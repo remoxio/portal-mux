@@ -244,6 +244,7 @@ void AddressLines::showNics()
     auto* dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle(tr("Network Information"));
+    dialog->setProperty("resizable", true); // a list: not held to one size on Wayland
     auto* list = new QTreeWidget;
     list->setHeaderLabels({tr("Name"), tr("MAC address"), tr("IP address")});
     list->setRootIsDecorated(false);

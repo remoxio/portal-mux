@@ -72,7 +72,7 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *signIn_, *refresh_, *edit_, *remove_, *hideStopped_, *filter_, *more_;
+    QAction *add_, *signIn_, *refresh_, *edit_, *remove_, *hideStopped_, *filter_;
     QLineEdit* search_;
     int following_ = 0; // open tabs: poll while the view is hidden too
     std::map<QString, WebSocketTunnel*> bastions_; // a VM's key → its tunnel, kept for reconnects

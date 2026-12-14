@@ -67,5 +67,5 @@ private:
     Folding* folding_;
     Actions actions_; // the selected row's
     QLineEdit* search_;
-    QAction *addHost_, *editHost_, *removeHost_, *newVm_, *openHost_, *hideStopped_, *filter_, *more_;
+    QAction *addHost_, *editHost_, *removeHost_, *newVm_, *openHost_, *hideStopped_, *filter_;
 };

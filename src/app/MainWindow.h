@@ -176,6 +176,7 @@ private:
     ActivityBar* activityBar_ = nullptr;
     QStackedWidget* views_ = nullptr;
     QWidget* body_ = nullptr; // activity bar and splitter
+    QWidget* overlayGrip_ = nullptr; // the overlay's right edge, as the splitter's handle
     SidebarMode sidebarMode_ = SidebarMode::Docked;
     int panelWidth_ = 300;
     QTreeWidget* tree_ = nullptr;

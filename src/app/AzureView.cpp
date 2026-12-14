@@ -142,7 +142,6 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
         rebuild();
     });
     filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
-    more_ = menuAction("ellipsis", tr("More"), {signIn_, edit_, remove_}, this);
     actions_ = makeActions(this, [this] { return std::pair(selectedClient(), selectedVm()); });
     const Actions& a = actions_;
     auto separator = [this] {
@@ -171,7 +170,7 @@ AzureView::AzureView(QSettings* settings, QWidget* parent) : QWidget(parent), se
     rebuild();
 }
 
-QList<QAction*> AzureView::titleActions() const { return {add_, refresh_, filter_, nullptr, more_}; }
+QList<QAction*> AzureView::titleActions() const { return {add_, refresh_, filter_}; }
 
 AzureView::Actions AzureView::makeActions(QObject* owner, const Target& target)
 {

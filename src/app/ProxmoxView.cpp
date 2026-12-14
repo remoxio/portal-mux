@@ -180,7 +180,6 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::downloadToStorage(c, selectedNode(), this, report);
     });
     download_->setToolTip(tr("The node fetches an ISO image or container template from the web into one of its storages"));
-    more_ = menuAction("ellipsis", tr("More"), {web_, edit_, remove_}, this);
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
              {a.open, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
@@ -203,7 +202,7 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
     rebuild();
 }
 
-QList<QAction*> ProxmoxView::titleActions() const { return {add_, refresh_, filter_, nullptr, more_}; }
+QList<QAction*> ProxmoxView::titleActions() const { return {add_, refresh_, filter_}; }
 
 ProxmoxView::Actions ProxmoxView::makeActions(QObject* owner, const Target& target)
 {
@@ -529,7 +528,6 @@ void ProxmoxView::rebuild()
             auto* node = new QTreeWidgetItem(server, {QString::fromStdString(n.name)});
             node->setData(0, KeyRole, QStringLiteral("node:%1/%2").arg(id, QString::fromStdString(n.name)));
             TreeRow nodeRow{TreeRow::Group, "server", QString::fromStdString(n.name), n.online ? QString() : tr("Offline"), !n.online};
-            if (n.online && n.maxmem) nodeRow.memory = double(n.mem) / double(n.maxmem);
             nodeRow.graph = n.online;
             if (n.online) nodeRow.cpu = history("node/" + n.name);
             node->setData(0, RowRole, QVariant::fromValue(nodeRow));
@@ -537,7 +535,7 @@ void ProxmoxView::rebuild()
             if (n.online)
                 nodeTip += tr("\nCPU %1% of %2 · RAM %3 of %4 GiB · up %5").arg(qRound(n.cpu * 100)).arg(n.maxcpu).arg(gib(n.mem), gib(n.maxmem),
                                                                                                           uptimeText(n.uptime)) +
-                           tr("\nThe graph: its CPU use over the last 200 seconds; the bar: its memory use");
+                           tr("\nThe graph: its CPU use over the last 200 seconds");
             node->setToolTip(0, nodeTip);
             for (const Guest& g : client->resources().guests) {
                 if (g.node != n.name) continue;

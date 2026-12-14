@@ -154,7 +154,6 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
         rebuild();
     });
     filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
-    more_ = menuAction("ellipsis", tr("More"), {openHost_, newVm_, nullptr, editHost_, removeHost_}, this);
     auto separator = [this] {
         auto* s = new QAction(this);
         s->setSeparator(true);
@@ -197,7 +196,7 @@ VmView::VmView(QSettings* settings, QWidget* parent) : QWidget(parent), settings
     rebuild();
 }
 
-QList<QAction*> VmView::titleActions() const { return {addHost_, filter_, nullptr, more_}; }
+QList<QAction*> VmView::titleActions() const { return {addHost_, filter_}; }
 
 VmView::Actions VmView::makeActions(QObject* owner, const Target& target)
 {

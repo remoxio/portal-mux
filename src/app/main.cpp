@@ -62,7 +62,7 @@ private:
     static void fit(QDialog* dialog) // KWin on Wayland ignores the flags: a fixed size hides maximize
     {
         if (!QGuiApplication::platformName().startsWith(QLatin1String("wayland")) || !dialog->layout() ||
-            QByteArray(dialog->metaObject()->className()).contains("FileDialog"))
+            QByteArray(dialog->metaObject()->className()).contains("FileDialog") || dialog->property("resizable").toBool())
             return;
         dialog->setFixedSize(dialog->size().expandedTo(dialog->layout()->totalMinimumSize()));
     }

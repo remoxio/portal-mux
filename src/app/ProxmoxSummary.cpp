@@ -88,7 +88,10 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
     notesLayout->addWidget(notes_, 1);
     notesLayout->addWidget(edit, 0, Qt::AlignRight);
 
-    auto* top = new QHBoxLayout;
+    top_ = new QWidget;
+    top_->installEventFilter(this); // its width grows once the status is in
+    auto* top = new QHBoxLayout(top_);
+    top->setContentsMargins(0, 0, 0, 0);
     top->addWidget(statusBox_, 1);
     top->addWidget(notesBox, 1);
 
@@ -102,7 +105,9 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
                                 QStringLiteral("timeframe=%1&cf=%2").arg(QLatin1String(t), QLatin1String(cf)));
         }
     connect(timeframe_, &QComboBox::currentIndexChanged, this, &ProxmoxSummary::loadGraphs);
-    auto* pick = new QHBoxLayout;
+    auto* picker = new QWidget;
+    auto* pick = new QHBoxLayout(picker);
+    pick->setContentsMargins(0, 0, 0, 0);
     pick->addStretch();
     pick->addWidget(new QLabel(tr("Timeframe:")));
     pick->addWidget(timeframe_);
@@ -116,19 +121,13 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
                new RrdChart(tr("IO Pressure Stall"), {{QStringLiteral("pressureiosome"), tr("Some"), yellow}, {QStringLiteral("pressureiofull"), tr("Full"), red}}, RrdChart::Percent),
                new RrdChart(tr("Memory Pressure Stall"), {{QStringLiteral("pressurememorysome"), tr("Some"), yellow}, {QStringLiteral("pressurememoryfull"), tr("Full"), red}}, RrdChart::Percent)};
 
-    graphs_ = new QWidget;
-    auto* graphs = new QVBoxLayout(graphs_);
-    graphs->setContentsMargins(0, 0, 0, 0);
-    graphs->addLayout(pick);
-    for (RrdChart* c : charts_) graphs->addWidget(c);
-    graphs_->setVisible(!guest_.isTemplate);
-
     auto* content = new QWidget;
-    auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(0, 0, 8, 0);
-    layout->addLayout(top);
-    layout->addWidget(graphs_);
-    layout->addStretch();
+    grid_ = new QGridLayout(content);
+    grid_->setContentsMargins(0, 0, 8, 0);
+    grid_->addWidget(picker, 0, 0, 1, 2);
+    for (RrdChart* chart : charts_) chart->setVisible(!guest_.isTemplate);
+    picker->setVisible(!guest_.isTemplate);
+    arrange();
     auto* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -146,6 +145,39 @@ void ProxmoxSummary::setConfig(const QString& notes, bool unprivileged)
     notes_->setMarkdown(notes);
     notes_->setPlaceholderText(tr("No notes"));
     if (unprivileged_.value) unprivileged_.value->setText(unprivileged ? tr("Yes") : tr("No"));
+}
+
+void ProxmoxSummary::resizeEvent(QResizeEvent* event)
+{
+    QWidget::resizeEvent(event);
+    arrange();
+}
+
+bool ProxmoxSummary::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == top_ && event->type() == QEvent::LayoutRequest) arrange();
+    return QWidget::eventFilter(watched, event);
+}
+
+void ProxmoxSummary::arrange()
+{
+    // from its own width, not the scroll area's: a scroll bar coming and going can't flip it
+    const int room = width() - 8 - style()->pixelMetric(QStyle::PM_ScrollBarExtent) - grid_->horizontalSpacing();
+    const int columns = guest_.isTemplate || room < 2 * top_->minimumSizeHint().width() ? 1 : 2;
+    for (int c : {0, 1}) grid_->setColumnMinimumWidth(c, columns == 2 ? room / 2 : 0); // equal: the grid would give status and notes their preferred width first
+    if (columns == columns_) return;
+    columns_ = columns;
+    std::vector<QWidget*> cells{top_}; // status and notes, then the graphs: in pairs, or one under another
+    cells.insert(cells.end(), charts_.begin(), charts_.end());
+    for (int r = 0; r < grid_->rowCount(); ++r) grid_->setRowStretch(r, 0);
+    for (int i = 0; i < int(cells.size()); ++i) {
+        grid_->removeWidget(cells[i]);
+        if (columns == 2) grid_->addWidget(cells[i], 1 + i / 2, i % 2);
+        else grid_->addWidget(cells[i], 1 + i, 0, 1, 2);
+    }
+    grid_->setColumnStretch(0, 1);
+    grid_->setColumnStretch(1, columns == 2 ? 1 : 0);
+    grid_->setRowStretch(columns == 2 ? 2 + int(cells.size() - 1) / 2 : 1 + int(cells.size()), 1);
 }
 
 void ProxmoxSummary::showEvent(QShowEvent* event)

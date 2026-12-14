@@ -21,7 +21,6 @@ struct TreeRow {
     bool dim = false;
     const char* state = nullptr;  // an item's state icon
     QColor mark;                  // its colour, a header's dot
-    double memory = -1;           // a group's used share: a bar
     bool graph = false;           // a CPU graph of `cpu`
     std::vector<float> cpu;       // percent, the newest last
 };

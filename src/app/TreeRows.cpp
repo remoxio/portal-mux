@@ -68,21 +68,8 @@ void TreeDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const 
         p->setBrush(row.mark);
         p->drawEllipse(QRectF(slot).center(), 4, 4);
         right = slot.left() - 6;
-    } else if (row.kind == TreeRow::Group && row.memory >= 0) {
-        const QString percent = QStringLiteral("%1%").arg(qRound(row.memory * 100));
-        const int w = opt.fontMetrics.horizontalAdvance(QStringLiteral("100%"));
-        p->setPen(dim);
-        p->drawText(QRect(right - w + 1, opt.rect.top(), w, opt.rect.height()), Qt::AlignRight | Qt::AlignVCenter, percent);
-        const QRectF bar(right - w - 6 - 44, cy - 2, 44, 4);
-        QColor track = text;
-        track.setAlphaF(0.15);
-        p->setRenderHint(QPainter::Antialiasing);
-        p->setPen(Qt::NoPen);
-        p->setBrush(track);
-        p->drawRoundedRect(bar, 2, 2);
-        p->setBrush(look::usageColor(row.memory, normal));
-        p->drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * std::clamp(row.memory, 0.0, 1.0), bar.height()), 2, 2);
-        right = int(bar.left()) - 8;
+    } else if (row.kind == TreeRow::Group && row.graph) { // in its items' graph column
+        right = slot.left() - 8 - opt.fontMetrics.horizontalAdvance(QStringLiteral("0000")) - 8;
     } else if (row.kind == TreeRow::Item) {
         if (row.state) icons::lucide(row.state, selected ? text : row.mark).paint(p, slot);
         right = slot.left() - 8;
