@@ -548,7 +548,16 @@ void AzureView::serialConsole(const QString& key, Serial ready)
 
 void AzureView::act(AzureClient* client, const Vm& vm, const QString& action)
 {
-    client->control(vm, action, [this, name = vm.name](const QString& error) { emit message(tr("%1: %2").arg(QString::fromStdString(name), error)); });
+    const Vm copy = vm; // vm may be gone after the question below
+    const QPointer<AzureClient> alive = client;
+    if (action == u"deallocate"
+        && (!prompts::confirm(this, tr("Stop"),
+                              tr("Stop \"%1\" and release its hardware? Its temporary disk is wiped and a dynamic public IP address is given back to Azure.")
+                                  .arg(QString::fromStdString(vm.name)),
+                              tr("S&top"), QStyle::SP_MessageBoxWarning)
+            || !alive))
+        return;
+    client->control(copy, action, [this, name = copy.name](const QString& error) { emit message(tr("%1: %2").arg(QString::fromStdString(name), error)); });
 }
 
 // as `az network bastion tunnel`: a local port whose connections each go through the Bastion with a token of their own

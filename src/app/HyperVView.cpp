@@ -2,6 +2,7 @@
 #include "app/Prompts.h"
 
 #include "app/Icons.h"
+#include "app/GuestCharts.h"
 #include "app/Look.h"
 #include "app/PanelTree.h"
 #include "app/Secrets.h"
@@ -85,12 +86,6 @@ const char* stateGlyph(State s)
 bool active(State s) { return s != State::Off && s != State::Saved && s != State::Other; }
 
 constexpr int HostRole = Qt::UserRole + 1; // the SSH server's id; Qt::UserRole: the VM's id, empty on other rows
-
-QString uptimeText(long long s)
-{
-    const QString time = QStringLiteral("%1:%2:%3").arg((s % 86400) / 3600).arg((s % 3600) / 60, 2, 10, QLatin1Char('0')).arg(s % 60, 2, 10, QLatin1Char('0'));
-    return s >= 86400 ? HyperVView::tr("%n day(s)", "", int(s / 86400)) + QLatin1Char(' ') + time : time;
-}
 
 // a VM row as a GuestRow; host rows are panel headers
 class HyperVDelegate : public PanelDelegate {
@@ -387,6 +382,7 @@ void HyperVView::removeHost(HyperVHost* host)
     delete host;
     save();
     rebuild();
+    emit changed(); // its VM tabs close
 }
 
 HyperVHost* HyperVView::selectedHost() const

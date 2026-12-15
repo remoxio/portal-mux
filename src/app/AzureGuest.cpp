@@ -169,12 +169,6 @@ AzureClient::Fail AzureGuest::failure(QLabel* note)
 
 void AzureGuest::warn(const QString& text) { QMessageBox::warning(this, name(), text); }
 
-void AzureGuest::addLoaded(const QString& title, const char* icon, QWidget* page, std::function<void()> load)
-{
-    addWidgetPage(title, icon, page);
-    loaders_[page] = std::move(load);
-}
-
 void AzureGuest::shown()
 {
     if (const auto it = loaders_.find(stack_->currentWidget()); it != loaders_.end() && client_ && vm()) it->second();
@@ -520,10 +514,10 @@ QWidget* AzureGuest::bootPage()
                          note->setText(tr("Boot diagnostics are on. The screenshot comes once it has started with them."));
                          if (client_) client_->refresh();
                      }),
-                     [failed, enable](const QString& e) {
+                     later([failed, enable](const QString& e) {
                          enable->setEnabled(true);
                          failed(e);
-                     });
+                     }));
     });
     follow_.push_back([=, this] {
         const Vm* v = vm();
@@ -828,17 +822,19 @@ QWidget* AzureGuest::disksPage()
         });
     };
     connect(take, &QPushButton::clicked, page, [=, this] {
-        const azure::Disk* d = selectedDisk();
+        const azure::Disk* selected = selectedDisk();
         const Vm* v = vm();
-        if (!d || !v || !client_) return;
+        if (!selected || !v || !client_) return;
+        const azure::Disk disk = *selected; // the dialog's event loop may reload both
+        const QString location = disk.location.isEmpty() ? QString::fromStdString(v->location) : disk.location, group = QString::fromStdString(v->resourceGroup);
         QDialog dialog(this);
         dialog.setWindowTitle(tr("Take Snapshot"));
-        auto* name = new QLineEdit(u"%1-snapshot-%2"_s.arg(d->name, QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmm"_s)).left(80));
+        auto* name = new QLineEdit(u"%1-snapshot-%2"_s.arg(disk.name, QDateTime::currentDateTime().toString(u"yyyyMMdd-HHmm"_s)).left(80));
         auto* incremental = new QCheckBox(tr("&Incremental"));
         incremental->setChecked(true);
         incremental->setToolTip(tr("Keeps only what changed since its disk's last snapshot: cheaper, in standard HDD storage"));
         QLabel* about = noteLabel();
-        about->setText(tr("Of %1, into resource group %2. Azure charges for its storage until it is deleted.").arg(d->name, QString::fromStdString(v->resourceGroup)));
+        about->setText(tr("Of %1, into resource group %2. Azure charges for its storage until it is deleted.").arg(disk.name, group));
         auto* form = new QFormLayout;
         form->addRow(tr("&Name:"), name);
         form->addRow(QString(), incremental);
@@ -853,9 +849,9 @@ QWidget* AzureGuest::disksPage()
         dialog.resize(480, dialog.sizeHint().height());
         if (dialog.exec() != QDialog::Accepted || name->text().trimmed().isEmpty() || !client_) return;
         const QString snapshot = name->text().trimmed();
-        const QJsonObject body{{u"location"_s, d->location.isEmpty() ? QString::fromStdString(v->location) : d->location},
+        const QJsonObject body{{u"location"_s, location},
                                {u"sku"_s, QJsonObject{{u"name"_s, u"Standard_LRS"_s}}},
-                               {u"properties"_s, QJsonObject{{u"creationData"_s, QJsonObject{{u"createOption"_s, u"Copy"_s}, {u"sourceResourceId"_s, d->id}}},
+                               {u"properties"_s, QJsonObject{{u"creationData"_s, QJsonObject{{u"createOption"_s, u"Copy"_s}, {u"sourceResourceId"_s, disk.id}}},
                                                              {u"incremental"_s, incremental->isChecked()}}}};
         busy(tr("Taking snapshot %1…").arg(snapshot));
         client_->run("PUT", groupPath(u"/providers/Microsoft.Compute/snapshots/%1?api-version=%2"_s.arg(QString::fromLatin1(QUrl::toPercentEncoding(snapshot)), diskApi)),

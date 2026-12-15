@@ -30,7 +30,6 @@ private:
     auto later(F f); // f, unless the tab has closed
     AzureClient::Fail failure(QLabel* note);
     void warn(const QString& text);
-    void addLoaded(const QString& title, const char* icon, QWidget* page, std::function<void()> load); // load: each time it is shown
     void putVm(std::function<void(QJsonObject& vm)> change, std::function<void()> done, const AzureClient::Fail& onFail); // as `az vm update`
 
     QWidget* overviewPage();

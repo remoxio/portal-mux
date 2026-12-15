@@ -26,9 +26,9 @@ void paintGuestRow(QPainter* p, const QStyleOptionViewItem& opt, const GuestRow&
 
     const int graphWidth = std::min(84, r.right() / 3); // not by the row's width: the same at every depth
     const QRect graph(r.right() - graphWidth + 1, r.top() + 2, graphWidth, r.height() - 4);
-    if (row.graph) paintCpuGraph(p, graph, row.cpu, dim, selected ? text : opt.palette.color(QPalette::Highlight));
+    paintCpuGraph(p, graph, row.cpu, dim, selected ? text : opt.palette.color(QPalette::Highlight));
 
-    const int textRight = row.graph ? graph.left() - 8 : r.right();
+    const int textRight = graph.left() - 8;
     const QRect textRect(icon.right() + 9, r.top(), std::max(0, textRight - icon.right() - 9), r.height());
     QFont bold = opt.font;
     bold.setBold(true);

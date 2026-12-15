@@ -131,7 +131,7 @@ void AzureClient::redeem(const QByteArray& form, Failed failed, std::function<vo
     connect(reply, &QNetworkReply::finished, this, [this, reply, failed, then] {
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (status == 0) return failed({Problem::Unreachable, reply->errorString()});
+        if (status == 0 || status == 429 || status >= 500) return failed({Problem::Unreachable, reply->errorString()}); // the refresh token still holds
         QString error;
         const auto tokens = azure::parseTokens(reply->readAll(), &error);
         if (!tokens) return failed({Problem::SignIn, error});
@@ -213,20 +213,21 @@ void AzureClient::refresh()
     struct Gather {
         std::vector<azure::Subscription> subscriptions;
         QJsonArray vms, power, nics, ips;
-        int pending = 0;
+        int pending = 0, lists = 0, refused = 0;
         std::optional<Error> error;
     };
     auto done = [this](const std::shared_ptr<Gather>& g) {
         if (--g->pending > 0) return;
         refreshing_ = false;
-        if (g->error) return fail(*g->error);
+        // one refused list (a role on a resource group only) leaves the rest shown, its reason in the tooltip
+        if (g->error && (g->error->problem != Problem::Other || g->refused == g->lists)) return fail(*g->error);
         std::vector<azure::Vm> vms = azure::vms(g->vms);
         azure::applyPower(vms, g->power);
         azure::applyAddresses(vms, g->nics, g->ips);
         subscriptions_ = std::move(g->subscriptions);
         vms_ = std::move(vms);
         problem_ = Problem::None;
-        lastError_.clear();
+        lastError_ = g->error ? g->error->message : QString();
         loaded_ = true;
         emit changed();
     };
@@ -242,10 +243,12 @@ void AzureClient::refresh()
                                       std::pair{QStringLiteral("Microsoft.Network/networkInterfaces?api-version=") + networkApi, &Gather::nics},
                                       std::pair{QStringLiteral("Microsoft.Network/publicIPAddresses?api-version=") + networkApi, &Gather::ips}}) {
                 ++g->pending;
+                ++g->lists;
                 getAll(base + path, [g, into, done](const QJsonArray& items) {
                     for (const QJsonValue& v : items) ((*g).*into).append(v);
                     done(g);
                 }, [g, done](const Error& e) {
+                    ++g->refused;
                     if (!g->error || g->error->problem == Problem::Other) g->error = e; // the reason that needs the user first
                     done(g);
                 });
