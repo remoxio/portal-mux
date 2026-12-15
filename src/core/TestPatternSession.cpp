@@ -56,7 +56,6 @@ void TestPatternSession::run(std::stop_token stop)
 
     const Rect screen{0, 0, w, h};
     framebuffer_.resize(w, h);
-    listener_.onResize(w, h);
     framebuffer_.update(screen, back.data(), stride);
     listener_.onFrameUpdated(screen);
     listener_.onStateChanged(SessionState::Connected);

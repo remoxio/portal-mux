@@ -144,7 +144,6 @@ struct SpiceDisplaySession::Callbacks {
         const Rect all{0, 0, width, height};
         s->framebuffer_.resize(width, height);
         s->framebuffer_.update(all, s->primary_, stride);
-        s->listener_.onResize(width, height);
         s->listener_.onFrameUpdated(all);
     }
 

@@ -287,10 +287,6 @@ void RemoteView::onAudio(const int16_t* samples, size_t frames, int sampleRate, 
                               Qt::QueuedConnection);
 }
 
-void RemoteView::onResize(int, int)
-{
-}
-
 void RemoteView::onFrameUpdated(const Rect&)
 {
     if (!framePending_.exchange(true))

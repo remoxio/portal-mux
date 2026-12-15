@@ -95,7 +95,7 @@ static int serverPort()
 
 static Socket tryConnect()
 {
-    const int fd = int(::socket(AF_INET, SOCK_STREAM, 0));
+    const int fd = net::openSocket(AF_INET, SOCK_STREAM, 0); // close-on-exec: not in a local shell, nor in the adb server it starts
     if (fd < 0) return {};
 #ifdef SO_NOSIGPIPE
     const int one = 1;

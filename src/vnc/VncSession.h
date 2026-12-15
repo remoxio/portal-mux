@@ -38,7 +38,7 @@ private:
     std::jthread worker_;
 
     std::vector<uint8_t> pixels_;
-    bool connected_ = false, cancelled_ = false, passwordUsed_ = false;
+    bool connected_ = false, cancelled_ = false, passwordUsed_ = false, unencrypted_ = false; // unencrypted_: its login was refused
     int wantWidth_ = 0, wantHeight_ = 0, sentWidth_ = 0, sentHeight_ = 0, wheelRemainder_ = 0, hwheelRemainder_ = 0;
     uint8_t buttons_ = 0;
     std::string lastClipboard_;

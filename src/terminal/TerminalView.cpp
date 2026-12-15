@@ -642,7 +642,8 @@ void TerminalView::paintEvent(QPaintEvent*)
     const int cursorLine = int(scrollback_.size()) + cursor_.row;
     for (int row = 0; row < rows_; ++row) {
         const int line = first + row;
-        const Line cells = lineAt(line);
+        Line buffer;
+        const Line& cells = cellsAt(line, buffer);
         const int y = row * cellH_;
         for (int col = 0; col < int(cells.size());) {
             const VTermScreenCell& cell = cells[size_t(col)];

@@ -112,7 +112,7 @@ int connectTcp(const std::string& host, int port, int timeoutSeconds, Cancel& ca
     }
     int fd = -1;
     for (addrinfo* a = addrs; a && fd < 0 && !cancel.cancelled; a = a->ai_next) {
-        fd = int(::socket(a->ai_family, a->ai_socktype, a->ai_protocol));
+        fd = net::openSocket(a->ai_family, a->ai_socktype, a->ai_protocol);
         if (fd < 0) continue;
         cancel.fd = fd;
         net::setNonBlocking(fd, true);
@@ -142,6 +142,16 @@ int connectTcp(const std::string& host, int port, int timeoutSeconds, Cancel& ca
     return fd;
 }
 
+std::string unescapeXml(std::string s)
+{
+    static const std::pair<const char*, char> entities[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}, {"&amp;", '&'}};
+    for (auto [entity, c] : entities)
+        for (size_t at = 0; (at = s.find(entity, at)) != std::string::npos; ++at) s.replace(at, std::strlen(entity), 1, c); // "&amp;lt;" stays "&lt;"
+    return s;
+}
+
+} // namespace
+
 std::string httpBody(const std::string& raw, int* status)
 {
     *status = 0;
@@ -161,6 +171,7 @@ std::string httpBody(const std::string& raw, int* status)
             const size_t n = std::strtoul(body.substr(at, eol - at).c_str(), nullptr, 16);
             if (n == 0) break;
             out += body.substr(eol + 2, n);
+            if (n > body.size() - (eol + 2)) break; // cut short, or a size that would wrap `at` around
             at = eol + 2 + n + 2;
         }
         return out;
@@ -171,16 +182,6 @@ std::string httpBody(const std::string& raw, int* status)
     }
     return body;
 }
-
-std::string unescapeXml(std::string s)
-{
-    static const std::pair<const char*, char> entities[] = {{"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}, {"&amp;", '&'}};
-    for (auto [entity, c] : entities)
-        for (size_t at; (at = s.find(entity)) != std::string::npos;) s.replace(at, std::strlen(entity), 1, c);
-    return s;
-}
-
-} // namespace
 
 std::string toHex(const std::string& bytes) { return hex(bytes); }
 

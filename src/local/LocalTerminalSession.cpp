@@ -94,6 +94,9 @@ void LocalTerminalSession::connect()
     size.ws_row = static_cast<unsigned short>(rows_);
     const pid_t pid = forkpty(&master_, nullptr, nullptr, &size);
     if (pid == 0) {
+#ifdef __linux__
+        close_range(3, ~0U, 0); // the libraries' sockets (FreeRDP, libvncclient) are not close-on-exec
+#endif
         if (chdir(dir.c_str()) != 0 && chdir("/") != 0) _exit(126);
         execve(program.c_str(), argv.data(), envp.data());
         _exit(127);

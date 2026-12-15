@@ -188,7 +188,6 @@ struct RdpSession::Callbacks {
         const Rect all{0, 0, gdi->width, gdi->height};
         s->framebuffer_.resize(gdi->width, gdi->height);
         s->framebuffer_.update(all, gdi->primary_buffer, int(gdi->stride));
-        s->listener_.onResize(gdi->width, gdi->height);
         s->listener_.onFrameUpdated(all);
     }
 
@@ -508,7 +507,7 @@ struct RdpSession::Callbacks {
                 const char* base = ClipboardGetDelegate(s->clipboard_)->basePath;
                 for (UINT32 i = 0; base && i < count; ++i) {
                     char* name = ConvertWCharNToUtf8Alloc(files[i].cFileName, ARRAYSIZE(files[i].cFileName), nullptr);
-                    if (name && !strchr(name, '\\')) // top level only; folders bring their contents along
+                    if (name && !strpbrk(name, "\\/") && strcmp(name, ".") && strcmp(name, "..")) // top level only, and nothing outside base
                         uris += "file://" + percentEncode(std::string(base) + "/" + name) + "\r\n";
                     free(name);
                 }

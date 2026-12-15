@@ -72,7 +72,6 @@ public:
     bool askTrust(const std::string& title, const std::string& details, bool* always) override;
     bool askCredentials(const std::string& prompt, rdc::Credentials& creds) override;
     rdc::Credentials typedCredentials() const { return typed_; } // answered at a prompt, once that connected
-    void onResize(int width, int height) override;
     void onFrameUpdated(const rdc::Rect& dirty) override;
     void onClipboardText(std::string text) override;
     void onClipboardUris(std::string uriList) override;

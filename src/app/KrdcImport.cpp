@@ -50,7 +50,7 @@ static void applyRdp(Connection& c, const auto& get, const auto& num)
     const int resolution = num("resolution", 3);
     if (resolution != 3) { // 3 = "Current Window Size", our default
         static const QSize presets[] = {{1280, 720}, {1600, 900}, {1920, 1080}};
-        const QSize size = resolution < 3 ? presets[resolution] : QSize(num("width", 0), num("height", 0));
+        const QSize size = resolution >= 0 && resolution < 3 ? presets[resolution] : QSize(num("width", 0), num("height", 0));
         c.options["width"] = std::to_string(size.width());
         c.options["height"] = std::to_string(size.height());
         c.options["scaling"] = get("scaleToSize") == QLatin1String("true") ? "scale" : "none";

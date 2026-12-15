@@ -27,7 +27,6 @@ struct SessionListener {
 };
 
 struct DisplayListener : SessionListener {
-    virtual void onResize(int width, int height) = 0;
     virtual void onFrameUpdated(const Rect& dirty) = 0;
     virtual void onClipboardText(std::string text) = 0;
     virtual void onClipboardUris(std::string uriList) = 0; // text/uri-list of local paths

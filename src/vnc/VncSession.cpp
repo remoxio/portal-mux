@@ -100,6 +100,9 @@ bool sendDesktopSize(rfbClient* c, uint16_t width, uint16_t height)
     return true;
 }
 
+const char* const unencryptedText = "The VNC server did not offer an encrypted connection (VeNCrypt/TLS), and this "
+                                    "connection only allows encrypted ones.";
+
 bool isLoopback(const std::string& host)
 {
     return host == "localhost" || host == "::1" || host.rfind("127.", 0) == 0;
@@ -113,10 +116,10 @@ struct VncSession::Callbacks {
     static rfbBool mallocFrameBuffer(rfbClient* c)
     {
         VncSession* s = self(c);
+        if (c->width > 16384 || c->height > 16384) return FALSE; // a server's 65535² would end the app in bad_alloc
         s->pixels_.assign(size_t(c->width) * c->height * 4, 0);
         c->frameBuffer = s->pixels_.data();
         s->framebuffer_.resize(c->width, c->height);
-        s->listener_.onResize(c->width, c->height);
         return TRUE;
     }
 
@@ -128,9 +131,18 @@ struct VncSession::Callbacks {
         s->listener_.onFrameUpdated(r);
     }
 
+    // encrypted only: no password before TLS, not even plain VNC auth's challenge answer (crackable offline)
+    static bool withheld(rfbClient* c)
+    {
+        VncSession* s = self(c);
+        s->unencrypted_ = !c->tlsSession && s->connection_.option("security") == "encrypted" && !isLoopback(s->connection_.host);
+        return s->unencrypted_;
+    }
+
     static char* getPassword(rfbClient* c)
     {
         VncSession* s = self(c);
+        if (withheld(c)) return nullptr;
         if (!s->connection_.password.empty() && !s->passwordUsed_) {
             s->passwordUsed_ = true;
             return strdup(s->connection_.password.c_str());
@@ -149,7 +161,7 @@ struct VncSession::Callbacks {
         VncSession* s = self(c);
         auto* cred = static_cast<rfbCredential*>(calloc(1, sizeof(rfbCredential)));
         if (!cred || type == rfbCredentialTypeX509) return cred; // system CA store, no client certificate
-        if (type != rfbCredentialTypeUser) {
+        if (type != rfbCredentialTypeUser || withheld(c)) {
             free(cred);
             return nullptr;
         }
@@ -316,7 +328,10 @@ void VncSession::run(std::stop_token stop)
     rfbClientSetClientData(c, &clientDataTag, this);
 
     if (!rfbInitClient(c, nullptr, nullptr)) {
-        if (!stop.stop_requested() && !cancelled_) {
+        if (unencrypted_) {
+            listener_.onError(unencryptedText);
+            listener_.onStateChanged(SessionState::Error);
+        } else if (!stop.stop_requested() && !cancelled_) {
             const std::string& why = !lastError.empty() ? lastError : lastLog;
             listener_.onError(why.empty() ? "Could not connect to the VNC server." : "Could not connect: " + why);
             listener_.onStateChanged(SessionState::Error);
@@ -333,8 +348,7 @@ void VncSession::run(std::stop_token stop)
     bool failedEarly = false;
     const bool encrypted = c->tlsSession != nullptr;
     if (!encrypted && connection_.option("security") == "encrypted" && !isLoopback(connection_.host)) {
-        listener_.onError("The VNC server did not offer an encrypted connection (VeNCrypt/TLS), and this "
-                          "connection only allows encrypted ones.");
+        listener_.onError(unencryptedText);
         failedEarly = true;
     }
     bool ok = !failedEarly && (encrypted || isLoopback(connection_.host) ||

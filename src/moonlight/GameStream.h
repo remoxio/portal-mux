@@ -56,6 +56,7 @@ bool pair(const Host& host, const Identity& id, const std::string& pin, const st
           std::string& serverCertPem, Cancel& cancel, std::string* error);
 
 std::string toHex(const std::string& bytes);
+std::string httpBody(const std::string& raw, int* status); // chunked or sized
 
 std::string xmlValue(const std::string& xml, const std::string& tag);
 int xmlStatus(const std::string& xml, std::string* message);

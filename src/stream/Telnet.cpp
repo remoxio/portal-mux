@@ -106,7 +106,7 @@ std::string Protocol::receive(std::string_view in, std::string& text)
             break;
         case State::SbData:
             if (b == IAC) state_ = State::SbIac;
-            else sb_ += c;
+            else if (sb_.size() < 64) sb_ += c; // TTYPE SEND is all we read; an endless one must not grow
             break;
         case State::SbIac:
             if (b == IAC) {

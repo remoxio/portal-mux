@@ -116,7 +116,8 @@ Vault& vault()
         QJsonParseError error;
         const QJsonObject o = QJsonDocument::fromJson(file.readAll(), &error).object();
         if (error.error != QJsonParseError::NoError) {
-            QFile::copy(path(), path() + QStringLiteral(".broken")); // save() would destroy it
+            QFile::remove(path() + QStringLiteral(".broken")); // as connections.json's: else the copy fails and save() destroys it
+            QFile::copy(path(), path() + QStringLiteral(".broken"));
             return v;
         }
         const QJsonObject master = o.value(QStringLiteral("master")).toObject();
@@ -345,7 +346,15 @@ void write(const std::string& id, const QString& password, QObject* context, std
 {
     withKey(context, true, [id, password, done, ctx = QPointer<QObject>(context)](bool ready) {
         Vault& v = vault();
-        if (!ready && v.salt.isEmpty() && !v.declined) ask(promptParent(ctx), true);
+        if (!ready && v.salt.isEmpty() && !v.declined) {
+            if (v.prompting) return v.afterPrompt.push_back([id, password, ctx, done] { // one master password, not a dialog each
+                if (ctx) write(id, password, ctx, done);
+            });
+            v.prompting = true;
+            ask(promptParent(ctx), true);
+            v.prompting = false;
+            for (auto& f : std::exchange(v.afterPrompt, {})) f();
+        }
         if (!v.key) return done(v.salt.isEmpty() ? tr("No master password was chosen.") : tr("The saved passwords are locked."));
         const QString name = QString::fromStdString(id);
         v.passwords[name] = seal(*v.key, name.toUtf8(), password.toUtf8());

@@ -64,8 +64,8 @@ void ScrcpySession::run(std::stop_token stop)
         if (connection_.flag("turnScreenOff")) send(scrcpy::displayPower(false));
         if (audio_.valid()) audioThread_ = std::thread([this] { readAudio(); });
         controlThread_ = std::thread([this] { readControl(); });
-        readVideo();
-        if (!stop.stop_requested()) error = "The connection to the device was lost.";
+        error = readVideo();
+        if (error.empty() && !stop.stop_requested()) error = "The connection to the device was lost.";
     }
     controlReady_ = false;
     {
@@ -191,17 +191,14 @@ bool ScrcpySession::start(std::stop_token stop, std::string* error)
     return true;
 }
 
-void ScrcpySession::readVideo()
+std::string ScrcpySession::readVideo()
 {
     VideoDecoder decoder;
     std::string error;
     const auto codec = videoCodec_ == CodecH265 ? VideoDecoder::Codec::H265
                      : videoCodec_ == CodecAV1  ? VideoDecoder::Codec::AV1
                                                 : VideoDecoder::Codec::H264;
-    if (!decoder.open(codec, connection_.flag("hardwareDecoding"), &error)) {
-        listener_.onError(error);
-        return;
-    }
+    if (!decoder.open(codec, connection_.flag("hardwareDecoding"), &error)) return error; // shown once, not under "lost"
     const bool mergeConfig = codec != VideoDecoder::Codec::AV1; // prepend H.26x parameter sets to the next frame
     std::vector<uint8_t> config, packet;
     uint8_t header[12];
@@ -220,16 +217,13 @@ void ScrcpySession::readVideo()
             packet.insert(packet.begin(), config.begin(), config.end());
             config.clear();
         }
-        const int oldWidth = decoder.width(), oldHeight = decoder.height();
         if (decoder.decode(packet.data(), packet.size(), int64_t(ptsFlags & PtsMask), framebuffer_) > 0) {
-            if (decoder.width() != oldWidth || decoder.height() != oldHeight) {
-                width_ = decoder.width();
-                height_ = decoder.height();
-                listener_.onResize(decoder.width(), decoder.height());
-            }
+            width_ = decoder.width();
+            height_ = decoder.height();
             listener_.onFrameUpdated({0, 0, decoder.width(), decoder.height()});
         }
     }
+    return {};
 }
 
 void ScrcpySession::readAudio()

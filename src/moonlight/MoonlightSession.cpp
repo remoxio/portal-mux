@@ -65,10 +65,7 @@ struct MoonlightSession::Callbacks {
             std::memcpy(s->frame_.data() + at, e->data, size_t(e->length));
             at += size_t(e->length);
         }
-        const int oldWidth = s->video_.width(), oldHeight = s->video_.height();
         if (s->video_.decode(s->frame_.data(), at, int64_t(unit->presentationTimeUs), s->framebuffer_) > 0) {
-            if (s->video_.width() != oldWidth || s->video_.height() != oldHeight)
-                s->listener_.onResize(s->video_.width(), s->video_.height());
             s->listener_.onFrameUpdated({0, 0, s->video_.width(), s->video_.height()});
         } else if (unit->frameType == FRAME_TYPE_IDR) {
             return DR_NEED_IDR;

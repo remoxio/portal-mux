@@ -29,7 +29,7 @@ public:
 private:
     void run(std::stop_token stop);
     bool start(std::stop_token stop, std::string* error);
-    void readVideo();
+    std::string readVideo(); // its error, else "" once the stream ends
     void readAudio();
     void readControl();
     void readShell();

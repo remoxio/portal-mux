@@ -103,6 +103,15 @@ void SftpClient::run(std::stop_token stop, Done opened)
     sftp_ = nullptr;
 }
 
+// a name a server could send to write elsewhere
+static bool unsafeName(const std::string& name)
+{
+#ifdef _WIN32
+    if (name.find('\\') != std::string::npos) return true;
+#endif
+    return name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos;
+}
+
 void SftpClient::list(std::string path, std::function<void(std::vector<Entry>, std::string)> done)
 {
     post([this, path = std::move(path), done = std::move(done)] {
@@ -115,7 +124,7 @@ void SftpClient::list(std::string path, std::function<void(std::vector<Entry>, s
         if (!dir) return done({}, error("Cannot open " + path));
         std::vector<Entry> entries;
         while (sftp_attributes a = sftp_readdir(sftp_, dir)) {
-            if (strcmp(a->name, ".") != 0 && strcmp(a->name, "..") != 0) {
+            if (!unsafeName(a->name)) {
                 bool directory = a->type == SSH_FILEXFER_TYPE_DIRECTORY;
                 if (a->type == SSH_FILEXFER_TYPE_SYMLINK) // a linked folder opens as one
                     if (sftp_attributes target = sftp_stat(sftp_, (path + "/" + a->name).c_str())) {
@@ -126,7 +135,9 @@ void SftpClient::list(std::string path, std::function<void(std::vector<Entry>, s
             }
             sftp_attributes_free(a);
         }
+        const bool whole = sftp_dir_eof(dir);
         sftp_closedir(dir);
+        if (!whole) return done({}, error("Cannot read " + path));
         std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
             return a.directory != b.directory ? a.directory : a.name < b.name;
         });
@@ -176,15 +187,6 @@ void SftpClient::upload(std::string local, std::string remote, Done done)
     post([this, local = std::move(local), remote = std::move(remote), done = std::move(done)] { done(send(local, remote)); });
 }
 
-// a name a server could send to write elsewhere
-static bool unsafeName(const std::string& name)
-{
-#ifdef _WIN32
-    if (name.find('\\') != std::string::npos) return true;
-#endif
-    return name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos;
-}
-
 std::string SftpClient::fetch(const std::string& remote, const std::string& local)
 {
     if (this->local()) return copyLocal(remote, local);
@@ -212,6 +214,7 @@ std::string SftpClient::fetch(const std::string& remote, const std::string& loca
         }
         failure = fetch(path, local + "/" + name);
     }
+    if (failure.empty() && !sftp_dir_eof(dir)) failure = error("Cannot read " + remote); // not its end: an error
     sftp_closedir(dir);
     return failure;
 }
@@ -271,7 +274,11 @@ std::string SftpClient::sendFile(const std::string& local, const std::string& re
             if (ferror(in)) failure = "Read failed on " + local;
             break;
         }
-        if (sftp_write(out, buffer, n) != ssize_t(n)) failure = error("Write failed on " + remote);
+        for (size_t at = 0; failure.empty() && at < n;) { // libssh writes at most the server's limit at a time, 32 KB on older OpenSSH
+            const ssize_t written = sftp_write(out, buffer + at, n - at);
+            if (written <= 0) failure = error("Write failed on " + remote);
+            else at += size_t(written);
+        }
     }
     fclose(in);
     if (out) sftp_close(out);

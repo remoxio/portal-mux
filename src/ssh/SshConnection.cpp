@@ -94,8 +94,11 @@ bool SshConnection::open(const std::function<bool()>& cancelled)
         ssh_string_free_char(user);
     }
 
-    // shortcut: with jump hosts libssh connects itself, so closing the tab waits for its timeout
-    if (p_.jumpHost.empty() && !connectSocket(cancelled)) return false;
+    char* command = nullptr; // ~/.ssh/config's ProxyCommand: libssh runs it, a socket of ours would go around it
+    const bool proxied = ssh_options_get(session_, SSH_OPTIONS_PROXYCOMMAND, &command) == SSH_OK && command && *command;
+    if (command) ssh_string_free_char(command);
+    // shortcut: with jump hosts or a proxy command libssh connects itself, so closing the tab waits for its timeout
+    if (p_.jumpHost.empty() && !proxied && !connectSocket(cancelled)) return false;
     if (ssh_connect(session_) != SSH_OK) {
         if (cancelled() || cancelled_) error_.clear();
         else error_ = error_.empty() ? "SSH connection failed: " + lastError() : "Jump host: " + error_;
@@ -259,13 +262,13 @@ bool SshConnection::authKeyFile(Auth& a)
     const std::string path = expandHome(a.keyFile);
     ssh_key key = nullptr;
     int rc = ssh_pki_import_privkey_file(path.c_str(), nullptr, noPassphrase, nullptr, &key);
-    for (int tries = 0; rc != SSH_OK && tries < 3; ++tries) {
+    for (int tries = 0; rc == SSH_ERROR && tries < 3; ++tries) { // SSH_EOF: no such file, no passphrase helps
         std::string passphrase;
         if (!ask("Passphrase for " + path, passphrase)) return false;
         rc = ssh_pki_import_privkey_file(path.c_str(), passphrase.c_str(), noPassphrase, nullptr, &key);
     }
     if (rc != SSH_OK) {
-        error_ = "Could not load the private key " + path + ".";
+        error_ = rc == SSH_EOF ? "The private key " + path + " is missing or not readable." : "Could not load the private key " + path + ".";
         return false;
     }
     rc = ssh_userauth_publickey(a.session, nullptr, key);
