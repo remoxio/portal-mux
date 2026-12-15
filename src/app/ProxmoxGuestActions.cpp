@@ -99,18 +99,10 @@ QStringList onlineNodes(const ProxmoxClient* c)
     return out;
 }
 
-Items named(const QStringList& names)
-{
-    Items out;
-    for (const QString& n : names) out << std::pair(n, n);
-    return out;
-}
-
-bool fileStorage(const std::vector<Storage>& storages, const QString& name) // takes qcow2 and vmdk
+bool fileStorage(const std::vector<Storage>& storages, const QString& name)
 {
     for (const Storage& s : storages)
-        if (s.name == name)
-            return QStringList({"dir", "nfs", "cifs", "glusterfs", "cephfs"}).contains(s.type); // as newDisk
+        if (s.name == name) return proxmox::isFileStorage(s.type);
     return false;
 }
 } // namespace
@@ -274,7 +266,7 @@ void removeGuest(ProxmoxClient* client, const Guest& guest, QWidget* parent, Rep
 namespace {
 void add(QUrlQuery& q, const QString& key, const QString& value)
 {
-    if (!value.isEmpty()) q.addQueryItem(key, QString(value).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    if (!value.isEmpty()) proxmox::addItem(q, key, value);
 }
 
 QString startup(QLineEdit* order, QLineEdit* up, QLineEdit* down)
@@ -812,8 +804,8 @@ void downloadToStorage(ProxmoxClient* c, const QString& node, QWidget* parent, R
             return void(QMessageBox::warning(parent, tr("Download from URL"), tr("It needs a URL and a file name without \", / or \\ in it.")));
         QUrlQuery form;
         form.addQueryItem(QStringLiteral("content"), picked(t.content));
-        form.addQueryItem(QStringLiteral("filename"), QString(fileName).replace(QLatin1Char('%'), QStringLiteral("%25")));
-        form.addQueryItem(QStringLiteral("url"), url->text().trimmed().replace(QLatin1Char('%'), QStringLiteral("%25")));
+        proxmox::addItem(form, QStringLiteral("filename"), fileName);
+        proxmox::addItem(form, QStringLiteral("url"), url->text().trimmed());
         if (!verify->isChecked()) form.addQueryItem(QStringLiteral("verify-certificates"), QStringLiteral("0"));
         client->call("POST", QStringLiteral("/nodes/%1/storage/%2/download-url").arg(node, storage), formBody(form),
             [=](const QByteArray& body) {

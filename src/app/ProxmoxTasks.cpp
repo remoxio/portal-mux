@@ -200,7 +200,9 @@ void showTask(ProxmoxClient* client, const QString& node, const QString& upid, c
             for (const auto& [name, value] : rows)
                 if (!value.isEmpty()) new QTreeWidgetItem(status, {ProxmoxTasks::tr(name), value});
             status->resizeColumnToContents(0);
-        }, [timer](const QString&) { timer->stop(); });
+        }, [self, timer](const QString&) {
+            if (self) timer->stop(); // a reply after the dialog closed
+        });
         c->call("GET", at + QStringLiteral("/log?start=0&limit=50000"), {}, [self, output](const QByteArray& body) {
             if (!self) return;
             QStringList lines;
@@ -210,7 +212,9 @@ void showTask(ProxmoxClient* client, const QString& node, const QString& upid, c
             const bool atEnd = output->verticalScrollBar()->value() == output->verticalScrollBar()->maximum();
             output->setPlainText(text);
             if (atEnd) output->verticalScrollBar()->setValue(output->verticalScrollBar()->maximum());
-        }, [output](const QString& error) { output->setPlainText(error); });
+        }, [self, output](const QString& error) {
+            if (self) output->setPlainText(error);
+        });
     };
     QObject::connect(timer, &QTimer::timeout, d, poll);
     poll();

@@ -153,6 +153,8 @@ QString errorText(const QByteArray& json)
     return text;
 }
 
+void addItem(QUrlQuery& query, const QString& key, const QString& value) { query.addQueryItem(key, QString(value).replace(QLatin1Char('%'), QStringLiteral("%25"))); }
+
 QByteArray formBody(const QUrlQuery& query)
 {
     return query.query(QUrl::FullyEncoded).replace(QLatin1Char('+'), QLatin1String("%2B")).replace(QLatin1Char(';'), QLatin1String("%3B")).toUtf8();
@@ -167,8 +169,6 @@ static QStringList listed(const QByteArray& json, const char* key)
     out.removeAll(QString());
     return out;
 }
-
-QStringList storageNames(const QByteArray& json) { return listed(json, "storage"); }
 
 std::vector<VmSnapshot> parseSnapshots(const QByteArray& json)
 {
@@ -358,12 +358,13 @@ std::vector<Storage> parseStorages(const QByteArray& json)
     return out;
 }
 
+bool isFileStorage(const QString& type) { return QStringList({"dir", "nfs", "cifs", "glusterfs", "cephfs"}).contains(type); }
+
 QString newDisk(const Storage& storage, int gib, const QString& mountPath)
 {
-    static const QStringList files = {"dir", "nfs", "cifs", "glusterfs", "cephfs"}; // qcow2 there, for snapshots
     QString value = storage.name + QLatin1Char(':') + QString::number(gib);
     if (!mountPath.isEmpty()) return value + QStringLiteral(",mp=") + mountPath;
-    if (files.contains(storage.type)) value += QStringLiteral(",format=qcow2");
+    if (isFileStorage(storage.type)) value += QStringLiteral(",format=qcow2"); // for snapshots
     return value;
 }
 

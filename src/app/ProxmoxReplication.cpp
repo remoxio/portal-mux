@@ -18,7 +18,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
-#include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QTreeWidget>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -175,7 +175,7 @@ void ProxmoxReplication::edit(bool create)
                                         {"21:00", QT_TRANSLATE_NOOP("ProxmoxReplication", "Every day 21:00")},
                                         {"mon..fri 22:30", QT_TRANSLATE_NOOP("ProxmoxReplication", "Monday to Friday 22:30")}}),
                                  text(j, "schedule").isEmpty() ? QStringLiteral("*/15") : text(j, "schedule"), true);
-    QSpinBox* rate = number(0, 1000000, int(text(j, "rate").toDouble()), tr("unlimited"));
+    QDoubleSpinBox* rate = decimal(1000000, text(j, "rate").toDouble(), tr("unlimited"));
     rate->setSuffix(tr(" MB/s"));
     QLineEdit* comment = line(text(j, "comment"));
     QCheckBox* enabled = check({}, !text(j, "disable").toInt());
@@ -190,11 +190,11 @@ void ProxmoxReplication::edit(bool create)
     QUrlQuery form;
     QStringList cleared;
     auto put = [&](const char* key, const QString& value, bool always) {
-        if (!value.isEmpty()) form.addQueryItem(QLatin1String(key), QString(value).replace(QLatin1Char('%'), QStringLiteral("%25")));
+        if (!value.isEmpty()) proxmox::addItem(form, QLatin1String(key), value);
         else if (always) cleared << QLatin1String(key);
     };
     put("schedule", picked(schedule) == QLatin1String("*/15") && create ? QString() : picked(schedule), !create);
-    put("rate", rate->value() ? QString::number(rate->value()) : QString(), !create);
+    put("rate", !changed(rate) ? text(j, "rate") : rate->value() > 0 ? QString::number(rate->value()) : QString(), !create);
     put("comment", comment->text(), !create);
     if (!enabled->isChecked()) form.addQueryItem(QStringLiteral("disable"), QStringLiteral("1"));
     else if (!create) cleared << QStringLiteral("disable");

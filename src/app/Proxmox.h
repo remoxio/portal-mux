@@ -64,9 +64,9 @@ QByteArray termInput(const QByteArray& bytes);
 QByteArray termResize(int cols, int rows);
 bool usesSpice(const QByteArray& statusJson); // GET …/status/current
 QString errorText(const QByteArray& json);
+void addItem(QUrlQuery& query, const QString& key, const QString& value); // as typed: QUrlQuery reads "%41" as an escape
 QByteArray formBody(const QUrlQuery& query); // as Proxmox reads a form: "+" is a space there, ";" splits as "&"
 
-QStringList storageNames(const QByteArray& json); // GET /nodes/{node}/storage
 std::vector<VmSnapshot> parseSnapshots(const QByteArray& json); // GET …/snapshot, oldest first
 // GET /nodes/{node}/tasks/{upid}/status: false while it runs; error: why it failed
 bool taskEnded(const QByteArray& json, QString* error);
@@ -100,6 +100,7 @@ struct Storage {
 };
 std::vector<Storage> parseStorages(const QByteArray& json);                                        // GET /nodes/{node}/storage
 QString newDisk(const Storage& storage, int gib, const QString& mountPath); // a VM's disk, or a container's mount point
+bool isFileStorage(const QString& type);                                     // images as files: qcow2 and vmdk there
 QString humanSize(long long bytes); // "8.00 GiB"
 // a choice with a table's columns
 struct GridRow {

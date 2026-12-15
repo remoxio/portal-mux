@@ -217,6 +217,13 @@ QString picked(const QComboBox* box)
     return box->currentData().toString();
 }
 
+Items named(const QStringList& names)
+{
+    Items out;
+    for (const QString& n : names) out << std::pair(n, n);
+    return out;
+}
+
 QSpinBox* number(int min, int max, int value, const QString& special)
 {
     auto* box = new QSpinBox;
@@ -224,6 +231,17 @@ QSpinBox* number(int min, int max, int value, const QString& special)
     box->setValue(value);
     box->setSpecialValueText(special);
     box->setProperty("was", value);
+    return box;
+}
+
+QDoubleSpinBox* decimal(double max, double value, const QString& special)
+{
+    auto* box = new QDoubleSpinBox;
+    box->setRange(0, std::max(max, value));
+    box->setDecimals(1);
+    box->setValue(value);
+    box->setSpecialValueText(special);
+    box->setProperty("was", box->value());
     return box;
 }
 
@@ -278,6 +296,11 @@ void put(Props& p, const QCheckBox* box, const QString& name, const QString& on,
 void put(Props& p, const QSpinBox* box, const QString& name, int fallback)
 {
     if (changed(box)) setProp(p, name, box->value() == fallback ? QString() : QString::number(box->value()));
+}
+
+void put(Props& p, const QDoubleSpinBox* box, const QString& name)
+{
+    if (changed(box)) setProp(p, name, box->value() > 0 ? QString::number(box->value()) : QString());
 }
 
 void put(Props& p, const QLineEdit* box, const QString& name)

@@ -344,6 +344,10 @@ static void gameStreamTests()
            message == "The client is not authorized");
     assert(g::xmlStatus("<html>", &message) == -1);
     assert(g::toHex(std::string("\x00\xab", 2)) == "00ab");
+    assert(g::xmlValue("<a>R&amp;amp;D</a>", "a") == "R&amp;D"); // unescaped once
+    int status = 0;
+    assert(g::httpBody("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", &status) == "abcde" && status == 200);
+    assert(g::httpBody("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFEC\r\nX", &status) == "X"); // a size that wrapped: no endless loop
 
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "portal-mux-identity-test";
@@ -480,6 +484,8 @@ static void telnetTests()
     assert(p.receive(cmd(t::DO, t::TerminalType) + cmd(t::WILL, t::SuppressGoAhead), text).empty());
     const S send = S{char(t::IAC), char(t::SB), char(t::TerminalType), 1, char(t::IAC), char(t::SE)};
     assert((p.receive(send, text) == S{char(t::IAC), char(t::SB), char(t::TerminalType), 0} + "xterm-256color" + S{char(t::IAC), char(t::SE)}));
+    assert((p.receive(S{char(t::IAC), char(t::SB), 99} + S(100000, 'x') + S{char(t::IAC), char(t::SE)} + send, text) ==
+            S{char(t::IAC), char(t::SB), char(t::TerminalType), 0} + "xterm-256color" + S{char(t::IAC), char(t::SE)})); // a long one is dropped
     assert(p.receive(cmd(t::WILL, t::Echo), text) == cmd(t::DO, t::Echo));
     assert(p.receive(cmd(t::WILL, t::Echo), text).empty()); // no loop
     assert(p.receive(cmd(t::DO, 34), text) == cmd(t::WONT, 34) && p.receive(cmd(t::WILL, 5), text) == cmd(t::DONT, 5));
@@ -555,7 +561,6 @@ static void proxmoxTests()
     assert(proxmox::usesSpice(R"({"data":{"status":"running","spice":1}})") && proxmox::usesSpice(R"({"data":{"spice":true}})"));
     assert(!proxmox::usesSpice(R"({"data":{"status":"running"}})") && !proxmox::usesSpice("x"));
 
-    assert(proxmox::storageNames(R"({"data":[{"storage":"local"},{"storage":"nas"}]})") == QStringList({"local", "nas"}));
     const auto isos = proxmox::isoImages(R"({"data":[{"volid":"nas:iso/b.iso","size":3221225472},{"volid":"local:iso/A.iso","size":1048576}]})");
     assert(isos.size() == 2 && isos[0].value == "local:iso/A.iso" && isos[0].columns == QStringList({"A.iso", "1.00 MiB"}) && isos[1].columns[1] == "3.00 GiB");
     const auto snaps = proxmox::parseSnapshots(R"({"data":[{"name":"current","parent":"second","running":1},
@@ -576,8 +581,9 @@ static void proxmoxTests()
     boot.addQueryItem("boot", "order=ide2;scsi0");
     assert(proxmox::formBody(boot) == "boot=order%3Dide2%3Bscsi0");
     QUrlQuery keys; // a value that is itself percent-encoded, as sshkeys: "%" escaped first
-    keys.addQueryItem("sshkeys", QString("ssh-ed25519%20AAAA").replace('%', "%25"));
-    assert(proxmox::formBody(keys) == "sshkeys=ssh-ed25519%2520AAAA");
+    proxmox::addItem(keys, "sshkeys", "ssh-ed25519%20AAAA");
+    proxmox::addItem(keys, "password", "Ab%41c+d;");
+    assert(proxmox::formBody(keys) == "sshkeys=ssh-ed25519%2520AAAA&password=Ab%2541c%2Bd%3B");
 
     QString digest;
     const auto all = proxmox::configRows(R"({"data":[{"key":"digest","value":"abc"},{"key":"cores","value":2,"pending":4},
@@ -865,6 +871,16 @@ static void localTerminalTests()
     const std::string id = mine.upsert(local);
     assert(mine.ensureLocalTerminal() && mine.all().size() == 2 && !mine.find(id));
     assert(mine.find(localTerminalId)->name == "my shell" && mine.find(localTerminalId)->group == "Homelab");
+
+    rdc::Connection secret; // connections.json and exports: never a password, no defaults, no unknown options
+    secret.protocol = rdc::Protocol::RDP;
+    secret.name = "rdp";
+    secret.password = "hunter2";
+    secret.options = {{"gateway.password", "hunter3"}, {"gateway.host", "gw"}, {"nonsense", "x"}};
+    const QByteArray json = QJsonDocument(ConnectionStore::toJson({secret})).toJson();
+    assert(!json.contains("hunter") && !json.contains("nonsense") && json.contains("gateway.host"));
+    const auto back = ConnectionStore::fromJson(ConnectionStore::toJson({secret}));
+    assert(back.size() == 1 && back[0].option("gateway.host") == "gw" && back[0].name == "rdp" && back[0].password.empty());
 }
 
 static void vtermResizeTests()

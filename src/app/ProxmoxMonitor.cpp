@@ -56,7 +56,7 @@ void ProxmoxMonitor::send()
         self->output_->verticalScrollBar()->setValue(self->output_->verticalScrollBar()->maximum());
     };
     QUrlQuery form;
-    form.addQueryItem(QStringLiteral("command"), QString(command).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    proxmox::addItem(form, QStringLiteral("command"), command);
     client_->call("POST", ProxmoxClient::guestPath(guest_, QStringLiteral("monitor")), proxmox::formBody(form), [show](const QByteArray& body) {
         show(QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toString());
     }, [show](const QString& error) { show(tr("ERROR: %1").arg(error)); });

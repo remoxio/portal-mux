@@ -230,7 +230,7 @@ void ProxmoxBackups::backupNow()
     if (compress->isEnabled()) form.addQueryItem(QStringLiteral("compress"), picked(compress));
     if (isProtected->isChecked()) form.addQueryItem(QStringLiteral("protected"), QStringLiteral("1"));
     if (!notes->text().isEmpty())
-        form.addQueryItem(QStringLiteral("notes-template"), QString(notes->text()).replace(QLatin1Char('\\'), QStringLiteral("\\\\")).replace(QLatin1Char('%'), QStringLiteral("%25")));
+        proxmox::addItem(form, QStringLiteral("notes-template"), QString(notes->text()).replace(QLatin1Char('\\'), QStringLiteral("\\\\")));
     run("POST", QStringLiteral("/nodes/%1/vzdump").arg(QString::fromStdString(guest_.node)), form, tr("Backing up… (it goes on if this window is closed)"));
 }
 
@@ -325,7 +325,7 @@ void ProxmoxBackups::editNotes()
     w.add(Window::Wide, tr("Notes:"), notes);
     if (!w.run() || !changed(notes)) return;
     QUrlQuery form;
-    form.addQueryItem(QStringLiteral("notes"), QString(notes->text()).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    proxmox::addItem(form, QStringLiteral("notes"), notes->text());
     run("PUT", contentPath(*b), form, tr("Saving…"));
 }
 

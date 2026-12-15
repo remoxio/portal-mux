@@ -78,13 +78,6 @@ Items logItems()
     return out;
 }
 
-Items named(const QStringList& names)
-{
-    Items out;
-    for (const QString& n : names) out << std::pair(n, n);
-    return out;
-}
-
 // the VM options as the web UI lists them: key, name, default
 struct Option {
     const char* key;
@@ -422,7 +415,7 @@ void ProxmoxFirewall::editRule(bool create, bool copy, const QJsonObject& draft)
     update();
     if (!w.run()) return;
     QUrlQuery form;
-    auto add = [&form](const char* key, const QString& v) { form.addQueryItem(QString::fromLatin1(key), QString(v).replace(QLatin1Char('%'), QStringLiteral("%25"))); };
+    auto add = [&form](const char* key, const QString& v) { proxmox::addItem(form, QString::fromLatin1(key), v); };
     add("type", picked(type));
     add("action", picked(action));
     add("enable", enable->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
@@ -471,7 +464,7 @@ void ProxmoxFirewall::editGroupRule(bool create)
     form.addQueryItem(QStringLiteral("action"), picked(group));
     form.addQueryItem(QStringLiteral("enable"), enable->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     if (!create || !iface->text().trimmed().isEmpty()) form.addQueryItem(QStringLiteral("iface"), iface->text().trimmed());
-    if (!create || !comment->text().isEmpty()) form.addQueryItem(QStringLiteral("comment"), QString(comment->text()).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    if (!create || !comment->text().isEmpty()) proxmox::addItem(form, QStringLiteral("comment"), comment->text());
     if (create) return send("POST", QStringLiteral("rules"), form, [this] { loadRules(); });
     clearIface(form);
     form.addQueryItem(QStringLiteral("digest"), text(r, "digest"));
@@ -568,7 +561,7 @@ void ProxmoxFirewall::editAlias(bool create)
     if (!w.run()) return;
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("cidr"), cidr->text().trimmed());
-    form.addQueryItem(QStringLiteral("comment"), QString(comment->text()).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    proxmox::addItem(form, QStringLiteral("comment"), comment->text());
     if (create) {
         form.addQueryItem(QStringLiteral("name"), name->text().trimmed());
         return send("POST", QStringLiteral("aliases"), form, [this] { loadAliases(); });
@@ -645,7 +638,7 @@ void ProxmoxFirewall::editSet(bool create)
     if (!w.run()) return;
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("name"), name->text().trimmed());
-    form.addQueryItem(QStringLiteral("comment"), QString(comment->text()).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    proxmox::addItem(form, QStringLiteral("comment"), comment->text());
     if (!create) {
         form.addQueryItem(QStringLiteral("rename"), text(s, "name"));
         form.addQueryItem(QStringLiteral("digest"), text(s, "digest"));
@@ -681,7 +674,7 @@ void ProxmoxFirewall::editEntry(bool create)
     w.add(Window::Wide, tr("Comment:"), comment);
     if (!w.run()) return;
     QUrlQuery form;
-    form.addQueryItem(QStringLiteral("comment"), QString(comment->text()).replace(QLatin1Char('%'), QStringLiteral("%25")));
+    proxmox::addItem(form, QStringLiteral("comment"), comment->text());
     form.addQueryItem(QStringLiteral("nomatch"), nomatch->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     if (create) {
         form.addQueryItem(QStringLiteral("cidr"), picked(cidr).trimmed());

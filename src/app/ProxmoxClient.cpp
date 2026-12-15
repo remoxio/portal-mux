@@ -46,6 +46,10 @@ void ProxmoxClient::send(const QByteArray& method, const QString& path, const QB
 {
     const bool token = proxmox::isApiToken(server_.user);
     if (secret_.isEmpty()) return fail(Problem::NoSecret, tr("No password stored for %1.").arg(QString::fromStdString(server_.name)), onFail);
+    if (rejected_ && path != QLatin1String("/cluster/resources") && path != QLatin1String("/access/ticket")) { // the open pages don't try it again
+        if (onFail) onFail(lastError_);                                                                     // every 5 s: fail2ban
+        return;
+    }
     if (!token && ticket_.isEmpty() && path != QLatin1String("/access/ticket"))
         return login([=, this] { send(method, path, form, done, onFail, true); }, onFail);
 
@@ -141,7 +145,7 @@ void ProxmoxClient::login(std::function<void()> then, Fail onFail)
 {
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("username"), QString::fromStdString(server_.user));
-    form.addQueryItem(QStringLiteral("password"), secret_);
+    proxmox::addItem(form, QStringLiteral("password"), secret_);
     send("POST", QStringLiteral("/access/ticket"), proxmox::formBody(form), [this, then, onFail](const QByteArray& body) {
         const QJsonObject d = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toObject();
         if (d.contains(QLatin1String("NeedTFA"))) {

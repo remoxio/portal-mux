@@ -263,7 +263,13 @@ ProxmoxSettings* ProxmoxView::guestTab(const QString& key, std::function<QWidget
     connect(client, &QObject::destroyed, tab, &QObject::deleteLater);
     connect(client, &ProxmoxClient::resourcesChanged, tab, [this, key, tab] {
         const auto [c, guest] = find(key);
-        if (c && !guest && c->problem() == Problem::None && !c->resources().guests.empty()) tab->deleteLater(); // it was removed
+        if (!c || guest || c->problem() != Problem::None || c->resources().guests.empty()) return;
+        if (QApplication::activeModalWidget()) return; // a dialog of its own may be open: the next poll
+        const QString moved = key.section(QLatin1Char('/'), 3); // its vmid, on another node after a migration
+        for (const Guest& g : c->resources().guests)
+            if (QString::number(g.vmid) == moved && g.type == key.section(QLatin1Char('/'), 2, 2).toStdString())
+                emit openRequested(QString::fromStdString(c->server().id + "/" + g.key()));
+        tab->deleteLater(); // removed, or moved
     });
     const Actions a = makeActions(tab, [this, key] { return find(key); });
     auto line = [tab] { // the row menu's groups

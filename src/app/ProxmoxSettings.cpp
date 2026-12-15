@@ -57,7 +57,11 @@ const QColor waiting(0xE6, 0x8A, 0x00);
 
 int busSlots(const QString& bus) { return bus == QLatin1String("ide") ? 4 : bus == QLatin1String("sata") ? 6 : bus == QLatin1String("virtio") ? 16 : 31; }
 QString busOf(const QString& key) { return key.left(key.indexOf(QRegularExpression(QStringLiteral("\\d")))); }
-bool isCloudInit(const QString& value) { return value.contains(QLatin1String("cloudinit")); }
+bool isCloudInit(const QString& value)
+{
+    static const QRegularExpression drive(QStringLiteral("vm-\\d+-cloudinit")); // not a storage named so
+    return drive.match(value).hasMatch();
+}
 QString mib(long long n) { return proxmox::humanSize(n << 20); }
 
 QString volume(const Props& p, const QString& name)
@@ -612,12 +616,15 @@ void ProxmoxSettings::editDisk(const QString& key)
     w.add(Window::Right, QString(), backup, tr("Included in the guest's backups"), true);
     w.add(Window::Right, QString(), replicate, {}, true);
     w.add(Window::Right, tr("&Async IO:"), aio, {}, true);
-    auto limit = [&p](const char* name) { return number(0, 1000000, prop(p, QLatin1String(name)).toInt(), QCoreApplication::translate("ProxmoxSettings", "unlimited")); };
-    const std::pair<const char*, QSpinBox*> limits[] = {{"mbps_rd", limit("mbps_rd")}, {"mbps_wr", limit("mbps_wr")}, {"iops_rd", limit("iops_rd")}, {"iops_wr", limit("iops_wr")}};
-    w.add(Window::Left, tr("Read limit (MB/s):"), limits[0].second, {}, true);
-    w.add(Window::Left, tr("Write limit (MB/s):"), limits[1].second, {}, true);
-    w.add(Window::Right, tr("Read limit (ops/s):"), limits[2].second, {}, true);
-    w.add(Window::Right, tr("Write limit (ops/s):"), limits[3].second, {}, true);
+    const QString unlimited = tr("unlimited");
+    auto mbps = [&](const char* name) { return decimal(1000000, prop(p, QLatin1String(name)).toDouble(), unlimited); };
+    auto iops = [&](const char* name) { return number(0, 1000000, prop(p, QLatin1String(name)).toInt(), unlimited); };
+    const std::pair<const char*, QDoubleSpinBox*> rates[] = {{"mbps_rd", mbps("mbps_rd")}, {"mbps_wr", mbps("mbps_wr")}};
+    const std::pair<const char*, QSpinBox*> limits[] = {{"iops_rd", iops("iops_rd")}, {"iops_wr", iops("iops_wr")}};
+    w.add(Window::Left, tr("Read limit (MB/s):"), rates[0].second, {}, true);
+    w.add(Window::Left, tr("Write limit (MB/s):"), rates[1].second, {}, true);
+    w.add(Window::Right, tr("Read limit (ops/s):"), limits[0].second, {}, true);
+    w.add(Window::Right, tr("Write limit (ops/s):"), limits[1].second, {}, true);
     auto adapt = [&at, key, iothread, ssd, readOnly] { // what its bus has
         const QString bus = at ? at->bus->currentData().toString() : busOf(key);
         const bool fast = bus == QLatin1String("scsi") || bus == QLatin1String("virtio");
@@ -635,6 +642,7 @@ void ProxmoxSettings::editDisk(const QString& key)
     put(p, backup, QStringLiteral("backup"), {}, QStringLiteral("0"));
     put(p, replicate, QStringLiteral("replicate"), QStringLiteral("0"), {});
     put(p, aio, QStringLiteral("aio"));
+    for (const auto& [name, box] : rates) put(p, box, QLatin1String(name));
     for (const auto& [name, box] : limits) put(p, box, QLatin1String(name), 0);
     if (!at) return save({{key, joinProps(p)}});
     const QString slotKey = at->key();
@@ -757,7 +765,7 @@ void ProxmoxSettings::editNet(const QString& was)
     }
     auto* down = check(tr("&Disconnect"), prop(p, QStringLiteral("link_down")) == QLatin1String("1"));
     auto* mtu = number(0, 65520, prop(p, QStringLiteral("mtu")).toInt(), tr("Same as bridge"));
-    auto* rate = number(0, 100000, prop(p, QStringLiteral("rate")).toInt(), tr("unlimited"));
+    auto* rate = decimal(100000, prop(p, QStringLiteral("rate")).toDouble(), tr("unlimited")); // 12.5: 100 Mbit/s
     w.add(Window::Left, QString(), down, {}, true);
     w.add(Window::Left, tr("MT&U:"), mtu, {}, true);
     w.add(Window::Right, tr("&Rate limit (MB/s):"), rate, {}, true);
@@ -782,7 +790,7 @@ void ProxmoxSettings::editNet(const QString& was)
     if (fresh ? firewall->isChecked() : changed(firewall)) setProp(p, QStringLiteral("firewall"), firewall->isChecked() ? QStringLiteral("1") : QString());
     put(p, down, QStringLiteral("link_down"));
     put(p, mtu, QStringLiteral("mtu"), 0);
-    put(p, rate, QStringLiteral("rate"), 0);
+    put(p, rate, QStringLiteral("rate"));
     if (queues) put(p, queues, QStringLiteral("queues"), 0);
     save({{key, joinProps(p)}});
 }
@@ -875,9 +883,10 @@ void ProxmoxSettings::editPci(const QString& was)
         setHead(p, QStringLiteral("host"), {});
         setProp(p, QStringLiteral("mapping"), now.mid(8));
     } else {
-        if (!now.contains(QLatin1Char(';'))) {
-            now.remove(QRegularExpression(QStringLiteral("\\.\\d$")));
-            if (!functions->isChecked()) now += QStringLiteral(".0");
+        static const QRegularExpression function(QStringLiteral("\\.\\d$"));
+        if (!now.contains(QLatin1Char(';'))) { // all functions: without one; else the one picked (a GPU's audio is .1)
+            if (functions->isChecked()) now.remove(function);
+            else if (!function.match(now).hasMatch()) now += QStringLiteral(".0");
         }
         setProp(p, QStringLiteral("mapping"), {});
         setHead(p, QStringLiteral("host"), now);
@@ -1527,7 +1536,7 @@ void ProxmoxSettings::save(const QList<std::pair<QString, QString>>& keys)
     for (const auto& [key, value] : keys) {
         if (value == valueOf(key)) continue;
         if (value.isEmpty()) gone << key;
-        else q.addQueryItem(key, QString(value).replace(QLatin1Char('%'), QLatin1String("%25"))); // taken as it is, not as an escape
+        else proxmox::addItem(q, key, value);
     }
     if (!gone.isEmpty()) q.addQueryItem(QStringLiteral("delete"), gone.join(QLatin1Char(',')));
     if (!q.isEmpty()) change(q);

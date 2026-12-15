@@ -9,6 +9,7 @@ class QCheckBox;
 class QComboBox;
 class QFormLayout;
 class QLineEdit;
+class QDoubleSpinBox;
 class QSpinBox;
 
 // The web UI's edit windows: "Edit: Processors", fields in two columns, more behind Advanced, Reset.
@@ -17,6 +18,7 @@ namespace proxmox::form {
 
 using Items = QList<std::pair<QString, QString>>; // what is saved, what it shows
 Items items(std::initializer_list<std::pair<const char*, const char*>> list); // the texts translated
+Items named(const QStringList& names);                                        // each saved as it shows
 
 class Window : public QDialog {
 public:
@@ -38,6 +40,7 @@ QComboBox* grid(const QStringList& headers, const std::vector<GridRow>& rows, co
 void setRows(QComboBox* grid, const std::vector<GridRow>& rows, const QString& current); // another list, as an ISO storage's
 QString picked(const QComboBox* box);
 QSpinBox* number(int min, int max, int value, const QString& special = {}); // special: the minimum's text, the default
+QDoubleSpinBox* decimal(double max, double value, const QString& special); // a rate as 12.5 MB/s; 0: special
 QCheckBox* check(const QString& text, bool on);
 QLineEdit* line(const QString& text, const QString& placeholder = {});
 bool changed(const QWidget* field);
@@ -55,6 +58,7 @@ QString keep(const QLineEdit* box, const QString& was);
 void put(Props& p, const QComboBox* box, const QString& name);
 void put(Props& p, const QCheckBox* box, const QString& name, const QString& on = QStringLiteral("1"), const QString& off = {});
 void put(Props& p, const QSpinBox* box, const QString& name, int fallback); // Proxmox's default is left out
+void put(Props& p, const QDoubleSpinBox* box, const QString& name);           // 0 is left out
 void put(Props& p, const QLineEdit* box, const QString& name);
 // the first item, bare or named: "host" in "host,flags=…" as in "cputype=host,flags=…"
 QString head(const Props& p, const QString& name);

@@ -149,8 +149,6 @@ void ProxmoxSnapshots::run(const QByteArray& method, const QString& at, const QU
     }, done);
 }
 
-static QString literal(const QString& text) { return QString(text).replace(QLatin1Char('%'), QStringLiteral("%25")); } // not an escape
-
 void ProxmoxSnapshots::take()
 {
     Window w(this, tr("Take Snapshot"));
@@ -168,7 +166,7 @@ void ProxmoxSnapshots::take()
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("snapname"), name->text());
     if (ram->isChecked()) form.addQueryItem(QStringLiteral("vmstate"), QStringLiteral("1"));
-    if (!description->toPlainText().isEmpty()) form.addQueryItem(QStringLiteral("description"), literal(description->toPlainText()));
+    if (!description->toPlainText().isEmpty()) proxmox::addItem(form, QStringLiteral("description"), description->toPlainText());
     run("POST", path(), form, tr("Taking \"%1\"…").arg(name->text()));
 }
 
@@ -188,17 +186,17 @@ void ProxmoxSnapshots::rollback()
 void ProxmoxSnapshots::edit()
 {
     const VmSnapshot* s = selected();
-    if (!s) return;
-    const QString name = s->name;
+    if (!s || working_) return; // a double-click while a task runs: its end reloads the list
+    const QString name = s->name, was = s->description; // the window's event loop may reload the list
     Window w(this, tr("Edit: Snapshot"));
     auto* description = new QPlainTextEdit(s->description);
     description->setTabChangesFocus(true);
     w.add(Window::Left, tr("Name:"), new QLabel(name));
     w.add(Window::Right, tr("Date:"), new QLabel(QLocale().toString(s->created, QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
     w.add(Window::Wide, tr("Description:"), description);
-    if (!w.run() || description->toPlainText() == s->description) return;
+    if (!w.run() || description->toPlainText() == was) return;
     QUrlQuery form;
-    form.addQueryItem(QStringLiteral("description"), literal(description->toPlainText()));
+    proxmox::addItem(form, QStringLiteral("description"), description->toPlainText());
     run("PUT", path(name + QStringLiteral("/config")), form, tr("Saving…"));
 }
 
