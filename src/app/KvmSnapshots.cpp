@@ -61,10 +61,8 @@ void KvmSnapshots::showEvent(QShowEvent* event)
 
 bool KvmSnapshots::running() const
 {
-    if (!host_) return false;
-    for (const LibvirtVms::Vm& vm : host_->vms())
-        if (vm.uuid == uuid_) return vm.state == LibvirtVms::State::Running || vm.state == LibvirtVms::State::Paused;
-    return false;
+    const LibvirtVms::Vm* vm = host_ ? host_->vm(uuid_) : nullptr;
+    return vm && (vm->state == LibvirtVms::State::Running || vm->state == LibvirtVms::State::Paused);
 }
 
 void KvmSnapshots::load()

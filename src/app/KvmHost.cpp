@@ -1,6 +1,8 @@
 #include "app/KvmHost.h"
 #include "app/GuestCharts.h"
+#include "app/DomainXml.h"
 #include "app/Icons.h"
+#include "app/KvmActions.h"
 #include "app/LibvirtVms.h"
 #include "app/ProxmoxForm.h"
 
@@ -9,7 +11,6 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDomDocument>
 #include <QFontDatabase>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -314,18 +315,7 @@ void KvmHost::load()
         i->setData(0, Qt::UserRole + 2, n.active);
         if (n.name == net) networks_->setCurrentItem(i);
     }
-    users_.clear();
-    for (const LibvirtVms::Vm& vm : host_->vms()) {
-        QString error;
-        QDomDocument doc;
-        if (!doc.setContent(host_->domainXml(vm.uuid, false, error))) continue;
-        const QDomElement devices = doc.documentElement().firstChildElement(u"devices"_s);
-        for (QDomElement d = devices.firstChildElement(u"disk"_s); !d.isNull(); d = d.nextSiblingElement(u"disk"_s)) {
-            const QDomElement s = d.firstChildElement(u"source"_s);
-            const QString path = s.attribute(u"file"_s, s.attribute(u"dev"_s));
-            if (!path.isEmpty() && !users_[path].contains(QString::fromStdString(vm.name))) users_[path] << QString::fromStdString(vm.name);
-        }
-    }
+    users_ = kvm::diskUsers(host_);
     pools_->clear();
     for (const LibvirtVms::Pool& p : host_->pools()) {
         auto* i = new QTreeWidgetItem(pools_, {p.name, p.type, p.active ? tr("Active") : tr("Inactive"), yes(p.autostart),
@@ -434,11 +424,11 @@ void KvmHost::addNetwork()
     QString forward;
     if (!picked(mode).isEmpty())
         forward = device->text().trimmed().isEmpty() || picked(mode) == u"open" ? u"<forward mode='%1'/>"_s.arg(picked(mode))
-                                                                                : u"<forward mode='%1' dev='%2'/>"_s.arg(picked(mode), device->text().trimmed().toHtmlEscaped());
-    const QString range = dhcp->isChecked() ? u"<dhcp><range start='%1' end='%2'/></dhcp>"_s.arg(start->text().trimmed().toHtmlEscaped(), end->text().trimmed().toHtmlEscaped()) : QString();
-    const QString dns = domain->text().trimmed().isEmpty() ? QString() : u"<domain name='%1' localOnly='yes'/>"_s.arg(domain->text().trimmed().toHtmlEscaped());
+                                                                                : u"<forward mode='%1' dev='%2'/>"_s.arg(picked(mode), domxml::escaped(device->text().trimmed()));
+    const QString range = dhcp->isChecked() ? u"<dhcp><range start='%1' end='%2'/></dhcp>"_s.arg(domxml::escaped(start->text().trimmed()), domxml::escaped(end->text().trimmed())) : QString();
+    const QString dns = domain->text().trimmed().isEmpty() ? QString() : u"<domain name='%1' localOnly='yes'/>"_s.arg(domxml::escaped(domain->text().trimmed()));
     const QString xml = u"<network><name>%1</name>%2<bridge stp='on' delay='0'/>%3<ip address='%4' prefix='%5'>%6</ip></network>"_s.arg(
-        n.toHtmlEscaped(), forward, dns, QHostAddress(base + 1).toString(), QString::number(prefix), range);
+        domxml::escaped(n), forward, dns, QHostAddress(base + 1).toString(), QString::number(prefix), range);
     run(host_->defineNetwork(xml, true));
 }
 
@@ -486,11 +476,11 @@ void KvmHost::addPool()
     if (t != u"dir" && from.isEmpty()) return warn(tr("The source is needed for this type."));
     if (t == u"netfs" && sourceHost->text().trimmed().isEmpty()) return warn(tr("The NFS server is needed."));
     QString sourceXml;
-    if (t == u"netfs") sourceXml = u"<source><host name='%1'/><dir path='%2'/><format type='auto'/></source>"_s.arg(sourceHost->text().trimmed().toHtmlEscaped(), from.toHtmlEscaped());
-    else if (t == u"logical") sourceXml = u"<source><name>%1</name><format type='lvm2'/></source>"_s.arg(from.toHtmlEscaped());
-    else if (t == u"fs") sourceXml = u"<source><device path='%1'/><format type='auto'/></source>"_s.arg(from.toHtmlEscaped());
+    if (t == u"netfs") sourceXml = u"<source><host name='%1'/><dir path='%2'/><format type='auto'/></source>"_s.arg(domxml::escaped(sourceHost->text().trimmed()), domxml::escaped(from));
+    else if (t == u"logical") sourceXml = u"<source><name>%1</name><format type='lvm2'/></source>"_s.arg(domxml::escaped(from));
+    else if (t == u"fs") sourceXml = u"<source><device path='%1'/><format type='auto'/></source>"_s.arg(domxml::escaped(from));
     const QString targetPath = t == u"logical" ? u"/dev/"_s + from : path;
-    run(host_->definePool(u"<pool type='%1'><name>%2</name>%3<target><path>%4</path></target></pool>"_s.arg(t, n.toHtmlEscaped(), sourceXml, targetPath.toHtmlEscaped()), true));
+    run(host_->definePool(u"<pool type='%1'><name>%2</name>%3<target><path>%4</path></target></pool>"_s.arg(t, domxml::escaped(n), sourceXml, domxml::escaped(targetPath)), true));
 }
 
 void KvmHost::deletePool()

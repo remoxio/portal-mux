@@ -8,7 +8,6 @@
 #include <QObject>
 
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,6 +30,7 @@ public:
     ~LibvirtVms() override;
 
     const std::vector<Vm>& vms() const { return vms_; }
+    const Vm* vm(const std::string& uuid) const; // null if not listed; invalid after the next refresh
     std::vector<rdc::Connection> connections() const;
     bool connected() const;
     bool readOnly() const; // no permission to change anything: listed only

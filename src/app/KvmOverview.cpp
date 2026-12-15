@@ -138,9 +138,8 @@ void KvmOverview::showEvent(QShowEvent* event)
 void KvmOverview::sample()
 {
     if (!host_) return;
-    LibvirtVms::State state = LibvirtVms::State::Other;
-    for (const LibvirtVms::Vm& vm : host_->vms())
-        if (vm.uuid == uuid_) state = vm.state;
+    const LibvirtVms::Vm* vm = host_->vm(uuid_);
+    const LibvirtVms::State state = vm ? vm->state : LibvirtVms::State::Other;
     status_->setText(VmView::stateText(state));
     const bool on = state == LibvirtVms::State::Running || state == LibvirtVms::State::Paused;
     const std::optional<LibvirtVms::Stats> s = on ? host_->stats(uuid_) : std::nullopt;
@@ -186,10 +185,8 @@ void KvmOverview::sample()
 void KvmOverview::askAgent()
 {
     if (!host_ || asking_) return;
-    bool on = false;
-    for (const LibvirtVms::Vm& vm : host_->vms())
-        if (vm.uuid == uuid_) on = vm.state == LibvirtVms::State::Running;
-    if (!on) {
+    const LibvirtVms::Vm* vm = host_->vm(uuid_);
+    if (!vm || vm->state != LibvirtVms::State::Running) {
         hostname_->setText(QStringLiteral("—"));
         os_->setText(QStringLiteral("—"));
         return;

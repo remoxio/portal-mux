@@ -63,7 +63,7 @@ static LibvirtVms::State stateOf(virDomainPtr d)
 }
 
 // callbacks on the UI thread, open() and control() elsewhere
-// shortcut: a remote host's listing and CPU samples still block the UI thread
+// shortcut: a remote host's listing still blocks the UI thread
 struct LibvirtVms::Worker {
     LibvirtVms* owner;
     std::string uri;
@@ -215,6 +215,12 @@ bool LibvirtVms::readOnly() const { return worker_->readOnly; }
 bool LibvirtVms::connecting() const { return worker_->opening; }
 QString LibvirtVms::uri() const { return QString::fromStdString(worker_->uri); }
 bool LibvirtVms::remote() const { return !worker_->tunnel.empty(); }
+const LibvirtVms::Vm* LibvirtVms::vm(const std::string& uuid) const
+{
+    const auto it = std::find_if(vms_.begin(), vms_.end(), [&](const Vm& v) { return v.uuid == uuid; });
+    return it == vms_.end() ? nullptr : &*it;
+}
+
 QString LibvirtVms::lastError() const { return QString::fromStdString(worker_->error); }
 
 bool LibvirtVms::allowed(Action action, State state)
@@ -535,9 +541,10 @@ QString LibvirtVms::definePool(const QString& xml, bool start)
     virStoragePoolPtr p = virStoragePoolDefineXML(worker_->conn, xml.toUtf8().constData(), 0);
     if (!p) return libvirtError();
     QString error;
-    if (start && virStoragePoolIsActive(p) != 1 &&
-        (virStoragePoolBuild(p, 0) < 0 || virStoragePoolCreate(p, 0) < 0 || virStoragePoolSetAutostart(p, 1) < 0))
-        error = libvirtError();
+    if (start && virStoragePoolIsActive(p) != 1) {
+        virStoragePoolBuild(p, 0); // fails on what is there already (an LVM group): Create says if it is really missing
+        if (virStoragePoolCreate(p, 0) < 0 || virStoragePoolSetAutostart(p, 1) < 0) error = libvirtError();
+    }
     virStoragePoolFree(p);
     return error;
 }

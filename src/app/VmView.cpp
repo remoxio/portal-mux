@@ -232,12 +232,10 @@ VmView::Actions VmView::makeActions(QObject* owner, const Target& target)
 
 VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole::Open openDisplay, bool serial)
 {
-    auto find = [host, uuid]() -> const Vm* {
-        const auto& vms = host->vms();
-        const auto it = std::find_if(vms.begin(), vms.end(), [&](const Vm& v) { return v.uuid == uuid; });
-        return it == vms.end() ? nullptr : &*it;
-    };
-    auto status = [host, find, serial]() -> std::optional<VmConsole::Status> {
+    const QPointer<LibvirtVms> alive = host; // null by its destroyed(), which closes the console after its members are gone
+    auto find = [alive, uuid]() -> const Vm* { return alive ? alive->vm(uuid) : nullptr; };
+    auto status = [host, alive, find, serial]() -> std::optional<VmConsole::Status> {
+        if (!alive) return std::nullopt;
         const Vm* vm = find();
         if (!vm) return host->connected() ? std::nullopt : std::optional(VmConsole::Status{.known = false});
         VmConsole::Status s;
@@ -259,7 +257,9 @@ VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole:
                             .arg(QString::fromStdString(d->option("tlsPort")), QString::fromStdString(d->password));
         return s;
     };
-    auto* console = new VmConsole(status, [host, uuid] { host->control(uuid, Action::Start); }, std::move(openDisplay));
+    auto* console = new VmConsole(status, [alive, uuid] {
+        if (alive) alive->control(uuid, Action::Start);
+    }, std::move(openDisplay));
     if (const Vm* vm = find()) console->setWindowTitle(QString::fromStdString(vm->name));
     connect(host, &LibvirtVms::changed, console, &VmConsole::follow);
     connect(host, &QObject::destroyed, console, &VmConsole::closeRequested); // its host was removed
@@ -271,11 +271,7 @@ VmConsole* VmView::console(LibvirtVms* host, const std::string& uuid, VmConsole:
 
 KvmGuest* VmView::guestTab(LibvirtVms* host, const std::string& uuid, GuestTab::MakeConsole makeConsole)
 {
-    auto find = [host, uuid]() -> const Vm* {
-        const auto& vms = host->vms();
-        const auto it = std::find_if(vms.begin(), vms.end(), [&](const Vm& v) { return v.uuid == uuid; });
-        return it == vms.end() ? nullptr : &*it;
-    };
+    auto find = [host, uuid] { return host->vm(uuid); };
     if (!find()) return nullptr;
     auto* tab = new KvmGuest(host, uuid, std::move(makeConsole));
     connect(host, &QObject::destroyed, tab, &QObject::deleteLater); // its host was removed
@@ -491,10 +487,7 @@ const Vm* VmView::selected() const
     const QTreeWidgetItem* item = tree_->currentItem();
     LibvirtVms* host = selectedHost();
     if (!item || !host) return nullptr;
-    const std::string uuid = item->data(0, Qt::UserRole).toString().toStdString();
-    for (const Vm& vm : host->vms())
-        if (vm.uuid == uuid) return &vm;
-    return nullptr;
+    return host->vm(item->data(0, Qt::UserRole).toString().toStdString());
 }
 
 static QString hostState(const LibvirtVms* host)
@@ -620,7 +613,7 @@ void VmView::updateActions(const Actions& a, LibvirtVms* host, const Vm* vm) con
 
 void VmView::openWhenListed(LibvirtVms* host, const std::string& uuid)
 {
-    auto listed = [host, uuid] { return std::any_of(host->vms().begin(), host->vms().end(), [&](const Vm& v) { return v.uuid == uuid; }); };
+    auto listed = [host, uuid] { return host->vm(uuid) != nullptr; };
     if (listed()) return emit openRequested(host, uuid);
     auto* once = new QObject(this);
     connect(host, &LibvirtVms::changed, once, [this, host, uuid, listed, once] {

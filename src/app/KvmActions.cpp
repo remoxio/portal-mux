@@ -13,7 +13,6 @@
 #include <QPointer>
 #include <QProcess>
 #include <QProgressDialog>
-#include <QRandomGenerator>
 #include <QSpinBox>
 #include <QUuid>
 
@@ -28,27 +27,12 @@ namespace {
 
 QString tr(const char* text) { return QCoreApplication::translate("KvmActions", text); }
 
-QString mac()
-{
-    const quint32 r = QRandomGenerator::global()->generate();
-    return u"52:54:00:%1:%2:%3"_s.arg(r & 0xff, 2, 16, u'0').arg((r >> 8) & 0xff, 2, 16, u'0').arg((r >> 16) & 0xff, 2, 16, u'0');
-}
-
-QString esc(const QString& text) { return text.toHtmlEscaped(); }
-
 std::set<QString> poolVolumes(LibvirtVms* host)
 {
     std::set<QString> paths;
     for (const LibvirtVms::Pool& p : host->pools())
         for (const LibvirtVms::Volume& v : p.volumes) paths.insert(v.path);
     return paths;
-}
-
-const LibvirtVms::Vm* find(LibvirtVms* host, const std::string& uuid)
-{
-    for (const LibvirtVms::Vm& vm : host->vms())
-        if (vm.uuid == uuid) return &vm;
-    return nullptr;
 }
 
 bool taken(LibvirtVms* host, const QString& name)
@@ -79,6 +63,19 @@ std::vector<Disk> disksOf(const QDomElement& domain)
 void warn(QWidget* parent, const QString& title, const QString& text) { QMessageBox::warning(parent, title, text); }
 
 } // namespace
+
+std::map<QString, QStringList> diskUsers(LibvirtVms* host)
+{
+    std::map<QString, QStringList> users;
+    for (const LibvirtVms::Vm& vm : host->vms()) {
+        QString error;
+        QDomDocument doc;
+        if (!doc.setContent(host->domainXml(vm.uuid, false, error))) continue;
+        for (const Disk& d : disksOf(doc.documentElement()))
+            if (!users[d.path].contains(QString::fromStdString(vm.name))) users[d.path] << QString::fromStdString(vm.name);
+    }
+    return users;
+}
 
 std::vector<proxmox::GridRow> osRows()
 {
@@ -261,17 +258,17 @@ void newVm(LibvirtVms* host, QWidget* parent, Opened opened)
         const QString type = create->isChecked() ? picked(format) : QFileInfo(diskPath).suffix() == u"qcow2" ? u"qcow2"_s : u"raw"_s;
         devices += u"<disk type='%1' device='disk'><driver name='qemu' type='%2' discard='unmap'/><source %3='%4'/><target dev='%5' bus='%6'/><boot order='%7'/></disk>"_s
                        .arg(diskPath.startsWith(u"/dev/"_s) ? u"block"_s : u"file"_s, type, diskPath.startsWith(u"/dev/"_s) ? u"dev"_s : u"file"_s,
-                            esc(diskPath), diskDev, diskBus)
+                            domxml::escaped(diskPath), diskDev, diskBus)
                        .arg(fromIso ? 2 : 1);
     }
     if (fromIso)
         devices += u"<disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='%1'/><target dev='%2' bus='sata'/><readonly/><boot order='1'/></disk>"_s
-                       .arg(esc(picked(iso)), cdDev);
+                       .arg(domxml::escaped(picked(iso)), cdDev);
     const QString net = picked(source), kind = net.section(u':', 0, 0), what = net.section(u':', 1);
     if (kind == u"network" || kind == u"bridge")
-        devices += u"<interface type='%1'><source %1='%2'/><mac address='%3'/><model type='%4'/></interface>"_s.arg(kind, esc(what), mac(), picked(model));
+        devices += u"<interface type='%1'><source %1='%2'/><mac address='%3'/><model type='%4'/></interface>"_s.arg(kind, domxml::escaped(what), domxml::randomMac(), picked(model));
     else if (kind == u"user")
-        devices += u"<interface type='user'><mac address='%1'/><model type='%2'/></interface>"_s.arg(mac(), picked(model));
+        devices += u"<interface type='user'><mac address='%1'/><model type='%2'/></interface>"_s.arg(domxml::randomMac(), picked(model));
     devices += u"<controller type='usb' model='qemu-xhci' ports='15'/>"
                "<serial type='pty'><target port='0'/></serial><console type='pty'><target type='serial' port='0'/></console>"
                "<channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>"
@@ -296,7 +293,7 @@ void newVm(LibvirtVms* host, QWidget* parent, Opened opened)
         "<cpu mode='host-passthrough' check='none' migratable='on'/>"
         "<clock offset='%13'><timer name='rtc' tickpolicy='catchup'/><timer name='pit' tickpolicy='delay'/><timer name='hpet' present='no'/>%14</clock>"
         "<pm><suspend-to-mem enabled='no'/><suspend-to-disk enabled='no'/></pm>"
-        "<devices>%15</devices></domain>"_s.arg(kvm ? u"kvm"_s : u"qemu"_s, esc(vmName), uuid, esc(picked(os)))
+        "<devices>%15</devices></domain>"_s.arg(kvm ? u"kvm"_s : u"qemu"_s, domxml::escaped(vmName), uuid, domxml::escaped(picked(os)))
             .arg(memory->value())
             .arg(cpus->value())
             .arg(efi ? u" firmware='efi'"_s : QString(), arch, picked(chipset),
@@ -311,9 +308,9 @@ void newVm(LibvirtVms* host, QWidget* parent, Opened opened)
     if (opened) opened(uuid.toStdString());
 }
 
-void cloneVm(LibvirtVms* host, const std::string& uuid, QWidget* parent)
+void cloneVm(LibvirtVms* host, std::string uuid, QWidget* parent)
 {
-    const LibvirtVms::Vm* vm = find(host, uuid);
+    const LibvirtVms::Vm* vm = host->vm(uuid);
     if (!vm) return;
     const QString was = QString::fromStdString(vm->name);
     const QString title = tr("Clone: %1").arg(was);
@@ -359,7 +356,7 @@ void cloneVm(LibvirtVms* host, const std::string& uuid, QWidget* parent)
     domxml::setText(domxml::child(root, u"name"_s), newName);
     root.removeChild(root.firstChildElement(u"uuid"_s));
     for (QDomElement i = root.firstChildElement(u"devices"_s).firstChildElement(u"interface"_s); !i.isNull(); i = i.nextSiblingElement(u"interface"_s))
-        domxml::child(i, u"mac"_s).setAttribute(u"address"_s, mac());
+        domxml::child(i, u"mac"_s).setAttribute(u"address"_s, domxml::randomMac());
     QDomElement os = root.firstChildElement(u"os"_s);
     os.removeChild(os.firstChildElement(u"nvram"_s)); // a fresh one from its template
     for (QDomElement g = root.firstChildElement(u"devices"_s).firstChildElement(u"graphics"_s); !g.isNull(); g = g.nextSiblingElement(u"graphics"_s))
@@ -392,9 +389,9 @@ void cloneVm(LibvirtVms* host, const std::string& uuid, QWidget* parent)
     });
 }
 
-void deleteVm(LibvirtVms* host, const std::string& uuid, QWidget* parent)
+void deleteVm(LibvirtVms* host, std::string uuid, QWidget* parent)
 {
-    const LibvirtVms::Vm* vm = find(host, uuid);
+    const LibvirtVms::Vm* vm = host->vm(uuid);
     if (!vm) return;
     const QString name = QString::fromStdString(vm->name);
     const QString title = tr("Delete: %1").arg(name);
@@ -405,6 +402,7 @@ void deleteVm(LibvirtVms* host, const std::string& uuid, QWidget* parent)
     if (!doc.setContent(host->domainXml(uuid, false, error))) return warn(parent, title, error);
     const std::set<QString> inPools = poolVolumes(host);
     const std::vector<Disk> disks = disksOf(doc.documentElement());
+    std::map<QString, QStringList> users = diskUsers(host);
 
     Window w(parent, title);
     auto* question = new QLabel(on ? tr("Delete %1? It runs: it is forced off first, unsaved work in it is lost.").arg(name)
@@ -414,9 +412,14 @@ void deleteVm(LibvirtVms* host, const std::string& uuid, QWidget* parent)
     std::vector<QCheckBox*> deletes;
     for (const Disk& d : disks) {
         const bool pooled = inPools.count(d.path) > 0;
-        QCheckBox* box = check(tr("Delete %1 (%2)").arg(d.path, d.target), d.writable && pooled);
+        QStringList& others = users[d.path];
+        others.removeAll(name);
+        QCheckBox* box = check(tr("Delete %1 (%2)").arg(d.path, d.target), d.writable && pooled && others.isEmpty());
         box->setEnabled(pooled);
-        box->setToolTip(!pooled ? tr("Not in a storage pool: kept") : !d.writable ? tr("Read-only or shareable: other VMs may use it") : QString());
+        box->setToolTip(!pooled            ? tr("Not in a storage pool: kept")
+                        : !others.isEmpty() ? tr("Also used by %1").arg(others.join(u", "_s))
+                        : !d.writable      ? tr("Read-only or shareable: other VMs may use it")
+                                           : QString());
         w.add(Window::Wide, QString(), box);
         deletes.push_back(box);
     }

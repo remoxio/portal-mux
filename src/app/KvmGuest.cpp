@@ -40,11 +40,6 @@ bool running(LibvirtVms::State s)
     return s == S::Running || s == S::Paused || s == S::ShuttingDown || s == S::Suspended;
 }
 
-QDomElement removeAll(QDomElement parent, const QString& name)
-{
-    while (!parent.firstChildElement(name).isNull()) parent.removeChild(parent.firstChildElement(name));
-    return parent;
-}
 } // namespace
 
 KvmGuest::KvmGuest(LibvirtVms* host, std::string uuid, MakeConsole makeConsole, QWidget* parent)
@@ -97,10 +92,8 @@ QString KvmGuest::name() const { return doc_.documentElement().firstChildElement
 
 bool KvmGuest::active() const
 {
-    if (!host_) return false;
-    for (const LibvirtVms::Vm& vm : host_->vms())
-        if (vm.uuid == uuid_) return running(vm.state);
-    return false;
+    const LibvirtVms::Vm* vm = host_ ? host_->vm(uuid_) : nullptr;
+    return vm && running(vm->state);
 }
 
 void KvmGuest::warn(const QString& text) { QMessageBox::warning(this, name(), text); }
@@ -566,7 +559,7 @@ void KvmGuest::editBootMenu()
     if (!w.run() || !changed(on)) return;
     save([on = on->isChecked()](QDomElement domain) {
         QDomElement os = domxml::child(domain, u"os"_s);
-        removeAll(os, u"bootmenu"_s);
+        domxml::removeAll(os, u"bootmenu"_s);
         if (on) os.appendChild(domain.ownerDocument().createElement(u"bootmenu"_s)).toElement().setAttribute(u"enable"_s, u"yes"_s);
     });
 }
@@ -581,7 +574,7 @@ void KvmGuest::editFirmware()
     if (!w.run() || !changed(firmware)) return;
     save([to = picked(firmware)](QDomElement domain) {
         QDomElement os = domxml::child(domain, u"os"_s);
-        for (const QString& name : {u"loader"_s, u"nvram"_s, u"firmware"_s}) removeAll(os, name);
+        for (const QString& name : {u"loader"_s, u"nvram"_s, u"firmware"_s}) domxml::removeAll(os, name);
         if (to == u"bios") return os.removeAttribute(u"firmware"_s);
         os.setAttribute(u"firmware"_s, u"efi"_s);
         QDomElement features = os.ownerDocument().createElement(u"firmware"_s);
@@ -670,18 +663,18 @@ void KvmGuest::editFeatures()
         QDomElement f = domxml::child(domain, u"features"_s);
         auto toggle = [&](QCheckBox* box, const QString& name) {
             if (!changed(box)) return;
-            removeAll(f, name);
+            domxml::removeAll(f, name);
             if (box->isChecked()) f.appendChild(domain.ownerDocument().createElement(name));
         };
         toggle(acpi, u"acpi"_s);
         toggle(apic, u"apic"_s);
         toggle(pae, u"pae"_s);
         if (changed(smm)) {
-            removeAll(f, u"smm"_s);
+            domxml::removeAll(f, u"smm"_s);
             f.appendChild(domain.ownerDocument().createElement(u"smm"_s)).toElement().setAttribute(u"state"_s, smm->isChecked() ? u"on"_s : u"off"_s);
         }
         if (changed(hyperv)) {
-            removeAll(f, u"hyperv"_s);
+            domxml::removeAll(f, u"hyperv"_s);
             if (hyperv->isChecked()) { // virt-manager's set for Windows
                 QDomElement h = f.appendChild(domain.ownerDocument().createElement(u"hyperv"_s)).toElement();
                 h.setAttribute(u"mode"_s, u"custom"_s);
@@ -694,12 +687,12 @@ void KvmGuest::editFeatures()
         }
         if (changed(hidden)) {
             QDomElement kvm = domxml::child(f, u"kvm"_s);
-            removeAll(kvm, u"hidden"_s);
+            domxml::removeAll(kvm, u"hidden"_s);
             if (hidden->isChecked()) kvm.appendChild(domain.ownerDocument().createElement(u"hidden"_s)).toElement().setAttribute(u"state"_s, u"on"_s);
             if (!kvm.hasChildNodes()) f.removeChild(kvm);
         }
         if (changed(vmport)) {
-            removeAll(f, u"vmport"_s);
+            domxml::removeAll(f, u"vmport"_s);
             f.appendChild(domain.ownerDocument().createElement(u"vmport"_s)).toElement().setAttribute(u"state"_s, vmport->isChecked() ? u"on"_s : u"off"_s);
         }
     });
@@ -755,7 +748,7 @@ void KvmGuest::editKernel()
     save([=, enabled = on->isChecked()](QDomElement domain) {
         QDomElement os = domxml::child(domain, u"os"_s);
         for (const auto& [name, field] : {std::pair{u"kernel"_s, kernel}, {u"initrd"_s, initrd}, {u"dtb"_s, dtb}, {u"cmdline"_s, args}}) {
-            removeAll(os, name);
+            domxml::removeAll(os, name);
             if (enabled && !field->text().trimmed().isEmpty()) domxml::setText(os.appendChild(domain.ownerDocument().createElement(name)).toElement(), field->text().trimmed());
         }
     });

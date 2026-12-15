@@ -7,7 +7,6 @@
 #include <QCoreApplication>
 #include <QLabel>
 #include <QLineEdit>
-#include <QRandomGenerator>
 #include <QSpinBox>
 
 using namespace proxmox::form;
@@ -35,11 +34,6 @@ QDomElement replaced(QDomElement parent, const QString& name) // empty, in place
     if (old.isNull()) parent.appendChild(e);
     else parent.replaceChild(e, old);
     return e;
-}
-
-void drop(QDomElement parent, const QString& name)
-{
-    while (!parent.firstChildElement(name).isNull()) parent.removeChild(parent.firstChildElement(name));
 }
 
 void setAttr(QDomElement e, const QString& name, const QString& value)
@@ -128,7 +122,7 @@ void KvmGuest::editProcessors()
             QDomElement c = domxml::child(domain, u"cpu"_s);
             if (changed(models_)) {
                 const QString to = picked(models_);
-                for (const QString& name : {u"model"_s, u"vendor"_s, u"feature"_s}) drop(c, name);
+                for (const QString& name : {u"model"_s, u"vendor"_s, u"feature"_s}) domxml::removeAll(c, name);
                 c.removeAttribute(u"match"_s);
                 c.removeAttribute(u"migratable"_s);
                 if (to == u"host-passthrough" || to == u"host-model") {
@@ -143,7 +137,7 @@ void KvmGuest::editProcessors()
                     domxml::setText(m, to);
                 }
             }
-            drop(c, u"topology"_s);
+            domxml::removeAll(c, u"topology"_s);
             if (manual->isChecked()) {
                 QDomElement t = c.appendChild(domain.ownerDocument().createElement(u"topology"_s)).toElement();
                 t.setAttribute(u"sockets"_s, sockets->value());
@@ -191,8 +185,8 @@ void KvmGuest::editMemory()
             }
             if (changed(shared)) {
                 QDomElement b = domxml::child(domain, u"memoryBacking"_s);
-                drop(b, u"source"_s);
-                drop(b, u"access"_s);
+                domxml::removeAll(b, u"source"_s);
+                domxml::removeAll(b, u"access"_s);
                 if (shared->isChecked()) {
                     b.appendChild(domain.ownerDocument().createElement(u"source"_s)).toElement().setAttribute(u"type"_s, u"memfd"_s);
                     b.appendChild(domain.ownerDocument().createElement(u"access"_s)).toElement().setAttribute(u"mode"_s, u"shared"_s);
@@ -289,14 +283,15 @@ void KvmGuest::editDisk(const QString& id)
     if (adding && picked(device) == u"disk" && chosen.isEmpty()) return warn(tr("Pick a volume or a path, or create a disk image."));
     d.setAttribute(u"device"_s, picked(device));
     const bool block = chosen.startsWith(u"/dev/"_s);
-    d.setAttribute(u"type"_s, block ? u"block"_s : u"file"_s);
+    if (volumeFormat.isEmpty() && chosen.endsWith(u".qcow2"_s)) volumeFormat = u"qcow2"_s; // not in a pool: as New VM, by its name
     QDomElement drv = domxml::child(d, u"driver"_s);
     drv.setAttribute(u"name"_s, u"qemu"_s);
     if (!volumeFormat.isEmpty() || adding) setAttr(drv, u"type"_s, volumeFormat == u"iso" || volumeFormat.isEmpty() ? u"raw"_s : volumeFormat);
     for (const auto& [box, name] : {std::pair{cache, u"cache"_s}, {discard, u"discard"_s}, {zeroes, u"detect_zeroes"_s}, {io, u"io"_s}})
         if (changed(box)) setAttr(drv, name, picked(box));
-    if (changed(file) || create->isChecked() || adding) {
-        drop(d, u"source"_s);
+    if (changed(file) || create->isChecked() || adding) { // else an RBD, NBD or pool volume keeps its type
+        d.setAttribute(u"type"_s, block ? u"block"_s : u"file"_s);
+        domxml::removeAll(d, u"source"_s);
         if (!chosen.isEmpty()) {
             QDomElement s = d.ownerDocument().createElement(u"source"_s);
             s.setAttribute(block ? u"dev"_s : u"file"_s, chosen);
@@ -307,15 +302,15 @@ void KvmGuest::editDisk(const QString& id)
     if (adding || changed(bus)) {
         target.setAttribute(u"bus"_s, picked(bus));
         target.setAttribute(u"dev"_s, domxml::nextTarget(root(), picked(bus)));
-        drop(d, u"address"_s);
+        domxml::removeAll(d, u"address"_s);
     }
     for (const auto& [box, name] : {std::pair{readonly, u"readonly"_s}, {shareable, u"shareable"_s}})
         if (changed(box) || adding) {
-            drop(d, name);
+            domxml::removeAll(d, name);
             if (box->isChecked()) d.insertAfter(d.ownerDocument().createElement(name), target);
         }
     if (changed(serial)) {
-        drop(d, u"serial"_s);
+        domxml::removeAll(d, u"serial"_s);
         if (!serial->text().trimmed().isEmpty()) domxml::setText(d.appendChild(d.ownerDocument().createElement(u"serial"_s)).toElement(), serial->text().trimmed());
     }
     saveDevice(id, d);
@@ -376,16 +371,13 @@ void KvmGuest::editNet(const QString& id)
     }
     if (changed(mac) || id.isEmpty()) {
         QString address = mac->text().trimmed();
-        if (address.isEmpty()) { // one for both definitions, as virt-manager's
-            const quint32 r = QRandomGenerator::global()->generate();
-            address = u"52:54:00:%1:%2:%3"_s.arg(r & 0xff, 2, 16, u'0').arg((r >> 8) & 0xff, 2, 16, u'0').arg((r >> 16) & 0xff, 2, 16, u'0');
-        }
-        drop(n, u"mac"_s);
+        if (address.isEmpty()) address = domxml::randomMac(); // one for both definitions
+        domxml::removeAll(n, u"mac"_s);
         n.insertBefore(n.ownerDocument().createElement(u"mac"_s), n.firstChild()).toElement().setAttribute(u"address"_s, address);
     }
     if (changed(model) || id.isEmpty()) replaced(n, u"model"_s).setAttribute(u"type"_s, picked(model));
     if (changed(link)) {
-        drop(n, u"link"_s);
+        domxml::removeAll(n, u"link"_s);
         if (!link->isChecked()) n.appendChild(n.ownerDocument().createElement(u"link"_s)).toElement().setAttribute(u"state"_s, u"down"_s);
     }
     saveDevice(id, n);
@@ -404,7 +396,7 @@ void KvmGuest::editInput(const QString& id)
     if (!w.run() || (!id.isEmpty() && !changed(kind))) return;
     e.setAttribute(u"type"_s, picked(kind).section(u':', 0, 0));
     e.setAttribute(u"bus"_s, picked(kind).section(u':', 1));
-    drop(e, u"address"_s);
+    domxml::removeAll(e, u"address"_s);
     saveDevice(id, e);
 }
 
@@ -463,7 +455,7 @@ void KvmGuest::editGraphics(const QString& id)
     }
     setAttr(g, u"passwd"_s, usePassword->isChecked() ? password->text() : QString());
     setAttr(g, u"keymap"_s, keymap->text().trimmed());
-    drop(g, u"gl"_s);
+    domxml::removeAll(g, u"gl"_s);
     if (gl->isChecked() && picked(type) == u"spice") g.appendChild(g.ownerDocument().createElement(u"gl"_s)).toElement().setAttribute(u"enable"_s, u"yes"_s);
     saveDevice(id, g);
 }
@@ -478,7 +470,7 @@ void KvmGuest::editSound(const QString& id)
     w.add(Window::Left, tr("Model:"), model);
     if (!w.run() || (!id.isEmpty() && !changed(model))) return;
     s.setAttribute(u"model"_s, picked(model));
-    drop(s, u"address"_s);
+    domxml::removeAll(s, u"address"_s);
     saveDevice(id, s);
 }
 
@@ -533,8 +525,8 @@ void KvmGuest::editChar(const QString& id, const QString& tag)
     if (!id.isEmpty() && std::none_of(fields.begin(), fields.end(), [](QWidget* f) { return changed(f); })) return;
     const QString t = picked(type);
     c.setAttribute(u"type"_s, t);
-    drop(c, u"source"_s);
-    drop(c, u"protocol"_s);
+    domxml::removeAll(c, u"source"_s);
+    domxml::removeAll(c, u"protocol"_s);
     QDomElement s = c.ownerDocument().createElement(u"source"_s);
     if (path->isEnabled() && !path->text().trimmed().isEmpty()) s.setAttribute(u"path"_s, path->text().trimmed());
     if (mode->isEnabled() && (t != u"unix" || !path->text().trimmed().isEmpty() || picked(mode) != u"bind")) s.setAttribute(u"mode"_s, picked(mode));
@@ -547,7 +539,7 @@ void KvmGuest::editChar(const QString& id, const QString& tag)
     QDomElement tg = domxml::child(c, u"target"_s);
     if (!targets.isEmpty()) tg.setAttribute(u"type"_s, picked(targetType));
     if (channel) setAttr(tg, u"name"_s, t == u"spicevmc" && !changed(name) && id.isEmpty() ? u"com.redhat.spice.0"_s : picked(name));
-    if (tag == u"serial" && picked(targetType) != target.attribute(u"type"_s)) drop(c, u"address"_s);
+    if (tag == u"serial" && picked(targetType) != target.attribute(u"type"_s)) domxml::removeAll(c, u"address"_s);
     saveDevice(id, c);
 }
 
@@ -586,7 +578,7 @@ void KvmGuest::editHostDevice(const QString& id)
     else w.add(Window::Left, tr("Startup policy:"), policy);
     if (!w.run() || (!changed(policy) && !changed(rom))) return;
     if (pci) {
-        drop(h, u"rom"_s);
+        domxml::removeAll(h, u"rom"_s);
         if (!rom->isChecked()) h.appendChild(h.ownerDocument().createElement(u"rom"_s)).toElement().setAttribute(u"bar"_s, u"off"_s);
     } else {
         setAttr(domxml::child(h, u"source"_s), u"startupPolicy"_s, picked(policy));
@@ -620,7 +612,7 @@ void KvmGuest::editVideo(const QString& id)
         mm.setAttribute(u"type"_s, picked(model));
         if (!mm.hasAttribute(u"heads"_s) && picked(model) != u"none") mm.setAttribute(u"heads"_s, 1);
     }
-    drop(mm, u"acceleration"_s);
+    domxml::removeAll(mm, u"acceleration"_s);
     if (accel->isChecked() && picked(model) == u"virtio") mm.appendChild(mm.ownerDocument().createElement(u"acceleration"_s)).toElement().setAttribute(u"accel3d"_s, u"yes"_s);
     saveDevice(id, v);
 }
@@ -640,7 +632,7 @@ void KvmGuest::editWatchdog(const QString& id)
     if (!w.run() || (!id.isEmpty() && !changed(model) && !changed(action))) return;
     d.setAttribute(u"model"_s, picked(model));
     d.setAttribute(u"action"_s, picked(action));
-    if (changed(model)) drop(d, u"address"_s);
+    if (changed(model)) domxml::removeAll(d, u"address"_s);
     saveDevice(id, d);
 }
 
@@ -674,7 +666,7 @@ void KvmGuest::editController(const QString& id)
         c.setAttribute(u"index"_s, index);
     }
     setAttr(c, u"model"_s, picked(model));
-    drop(c, u"address"_s);
+    domxml::removeAll(c, u"address"_s);
     saveDevice(id, c);
 }
 
@@ -697,7 +689,7 @@ void KvmGuest::editFilesystem(const QString& id)
     replaced(f, u"driver"_s).setAttribute(u"type"_s, picked(driver));
     replaced(f, u"source"_s).setAttribute(u"dir"_s, source->text().trimmed());
     replaced(f, u"target"_s).setAttribute(u"dir"_s, target->text().trimmed());
-    drop(f, u"readonly"_s);
+    domxml::removeAll(f, u"readonly"_s);
     if (readonly->isChecked()) f.appendChild(f.ownerDocument().createElement(u"readonly"_s));
     if (picked(driver) == u"virtiofs" && root().firstChildElement(u"memoryBacking"_s).firstChildElement(u"source"_s).isNull()) {
         const QString text = domxml::elementXml(f);
@@ -785,7 +777,7 @@ void KvmGuest::editPanic(const QString& id)
     w.add(Window::Left, tr("Model:"), model, tr("The guest reports its kernel panics: On crash then decides"));
     if (!w.run() || (!id.isEmpty() && !changed(model))) return;
     setAttr(p, u"model"_s, picked(model));
-    drop(p, u"address"_s);
+    domxml::removeAll(p, u"address"_s);
     saveDevice(id, p);
 }
 

@@ -18,7 +18,7 @@ class QLineEdit;
 class QSettings;
 class QTreeWidget;
 
-// KVM view: local libvirt VMs with state and CPU graph
+// KVM view: libvirt hosts and their VMs with their state
 class VmView : public QWidget {
     Q_OBJECT
 

@@ -1,6 +1,7 @@
 #include "app/DomainXml.h"
 
 #include <QCoreApplication>
+#include <QRandomGenerator>
 #include <QDomDocument>
 #include <QHash>
 #include <QTextStream>
@@ -175,6 +176,19 @@ void setText(QDomElement e, const QString& text)
     while (e.hasChildNodes()) e.removeChild(e.firstChild());
     e.appendChild(e.ownerDocument().createTextNode(text));
 }
+
+void removeAll(QDomElement parent, const QString& name)
+{
+    while (!parent.firstChildElement(name).isNull()) parent.removeChild(parent.firstChildElement(name));
+}
+
+QString randomMac()
+{
+    const quint32 r = QRandomGenerator::global()->generate();
+    return QStringLiteral("52:54:00:%1:%2:%3").arg(r & 0xff, 2, 16, QLatin1Char('0')).arg((r >> 8) & 0xff, 2, 16, QLatin1Char('0')).arg((r >> 16) & 0xff, 2, 16, QLatin1Char('0'));
+}
+
+QString escaped(const QString& text) { return text.toHtmlEscaped().replace(QLatin1Char('\''), QStringLiteral("&apos;")); }
 
 QString elementXml(const QDomElement& e)
 {

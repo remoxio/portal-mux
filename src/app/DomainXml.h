@@ -33,6 +33,9 @@ QDomElement device(const QDomElement& domain, int index);
 QDomElement child(QDomElement parent, const QString& name); // appended if missing
 void setText(QDomElement e, const QString& text);
 QString elementXml(const QDomElement& e);
+QString escaped(const QString& text);
+void removeAll(QDomElement parent, const QString& name); // its children of that name
+QString randomMac();                                     // libvirt's prefix, as virt-manager's // for XML text and '…' attributes: toHtmlEscaped() leaves the quote
 QString busName(const QString& bus);                              // "VirtIO", "SATA"
 QString nextTarget(const QDomElement& domain, const QString& bus); // a new disk's: "vdb", "sdc"
 std::vector<QDomElement> bootDevices(const QDomElement& domain);  // with a <boot order>, first first

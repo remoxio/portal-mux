@@ -7,7 +7,6 @@
 #include <QTimer>
 #include <QWidget>
 
-#include <deque>
 #include <optional>
 
 class AddressLines;
