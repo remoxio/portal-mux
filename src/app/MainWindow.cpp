@@ -316,6 +316,8 @@ public:
     }
     QWidget* page() const { return centralWidget(); }
     QString title, toolTip;
+    QToolBar* bar = nullptr;
+    QAction* attach = nullptr;
 
 protected:
     void closeEvent(QCloseEvent* event) override
@@ -525,7 +527,7 @@ MainWindow::MainWindow(QWidget* parent)
         auto* split = qobject_cast<SplitView*>(window ? window->page() : tabs_->currentWidget());
         if (split && split->count() > 1) delete split->current(); // the others stay
         else if (window) delete window->page();                   // its window closes with it
-        else closeTab(tabs_->currentIndex());
+        else delete tabs_->currentWidget();
     });
     typeAllAction_ = new QAction(icons::lucide("radio"), tr("Type in &All Terminals"), this);
     typeAllAction_->setCheckable(true);
@@ -880,9 +882,12 @@ MainWindow::MainWindow(QWidget* parent)
         const int index = tabs_->tabBar()->tabAt(pos);
         if (index < 0) return;
         QMenu menu;
-        menu.addAction(detachAction_->icon(), tr("&Detach"), this, [this, index] { detachTab(index); });
-        menu.addAction(icons::lucide("x"), tr("&Close"), this, [this, index] {
-            if (confirmCloseTab(index)) closeTab(index);
+        const QPointer<QWidget> page = tabs_->widget(index); // another tab may close while the menu is open
+        menu.addAction(detachAction_->icon(), tr("&Detach"), this, [this, page] {
+            if (page) detachTab(tabs_->indexOf(page));
+        });
+        menu.addAction(icons::lucide("x"), tr("&Close"), this, [this, page] {
+            if (page) closeTab(tabs_->indexOf(page));
         });
         menu.exec(tabs_->tabBar()->mapToGlobal(pos));
     });
@@ -993,7 +998,7 @@ MainWindow::MainWindow(QWidget* parent)
                 window->raise();
                 window->activateWindow();
             });
-            menu.addAction(icons::lucide("undo-2"), tr("&Attach to the Main Window"), this, [this, window] { reattach(window); });
+            menu.addAction(icons::lucide("undo-2"), tr("&Attach to the Main Window"), window, [this, window] { reattach(window); });
             menu.addAction(disconnectAction_->icon(), disconnectAction_->text(), window, [window] { delete window->page(); });
         } else if (item && item->data(0, IdRole).isValid()) {
             menu.addActions({reconnectAction_, disconnectAction_}); // the item is current: its tab is shown
@@ -1002,9 +1007,7 @@ MainWindow::MainWindow(QWidget* parent)
         }
         menu.exec(active_->viewport()->mapToGlobal(at));
     });
-    connect(tabs_, &SessionTabs::tabCloseRequested, this, [this](int index) {
-        if (confirmCloseTab(index)) closeTab(index);
-    });
+    connect(tabs_, &SessionTabs::tabCloseRequested, this, &MainWindow::closeTab);
     connect(tabs_->tabBar(), &QTabBar::tabMoved, this, &MainWindow::updateActiveList);
     connect(tabs_, &SessionTabs::currentChanged, this, [this] {
         if (isFullScreen()) setWindowState(windowState() & ~Qt::WindowFullScreen);
@@ -1025,11 +1028,14 @@ MainWindow::MainWindow(QWidget* parent)
     applyFullScreen(false);
 
     QString error;
-    if (!store_.load(&error))
+    const bool loaded = store_.load(&error);
+    if (!loaded) // load() removed an older copy: one there now is of this file
         QMessageBox::warning(this, tr("Connections"),
-                             tr("Could not read %1: %2\nA copy was saved as %1.broken.").arg(store_.path(), error));
-    if (store_.ensureLocalTerminal()) saveStore();
-    if (!settings_->value(QStringLiteral("connections/ordered")).toBool()) { // the list was sorted by name: that becomes the user's order
+                             QFile::exists(store_.path() + QStringLiteral(".broken"))
+                                 ? tr("Could not read %1: %2\nA copy was saved as %1.broken.").arg(store_.path(), error)
+                                 : tr("Could not read %1: %2").arg(store_.path(), error));
+    if (loaded && store_.ensureLocalTerminal()) saveStore(); // not over a file it could not read
+    if (loaded && !settings_->value(QStringLiteral("connections/ordered")).toBool()) { // the list was sorted by name: that becomes the user's order
         store_.sortByName();
         if (saveStore()) settings_->setValue(QStringLiteral("connections/ordered"), true);
     }
@@ -1275,7 +1281,8 @@ void MainWindow::openSettings(const QString& page, QWidget* parent)
     auto current = [this, groups] {
         QMap<QString, QVariant> values;
         for (const QString& key : settings_->allKeys())
-            if (groups.contains(key.section(QLatin1Char('/'), 0, 0)) || key == QLatin1String("window/hiddenViews")) values[key] = settings_->value(key);
+            if (groups.contains(key.section(QLatin1Char('/'), 0, 0)) || key == QLatin1String("window/hiddenViews") || key == QLatin1String("session/reopenTabs"))
+                values[key] = settings_->value(key);
         return values;
     };
     QMap<QString, QVariant> applied = current();
@@ -1587,6 +1594,9 @@ void MainWindow::openSettings(const QString& page, QWidget* parent)
 #endif
         applied = current();
         changed();
+        settings_->sync();
+        if (settings_->status() != QSettings::NoError) // SSH servers and logins live only there
+            QMessageBox::warning(&dialog, dialog.windowTitle(), tr("Could not save the settings to %1.").arg(settings_->fileName()));
     };
     connect(apply, &QPushButton::clicked, &dialog, commit);
     connect(ok, &QPushButton::clicked, &dialog, [&] {
@@ -1608,6 +1618,7 @@ void MainWindow::openSettings(const QString& page, QWidget* parent)
     if (dialog.exec() == QDialog::Accepted || current() == applied) return;
     // Cancel, Escape or the close button
     for (const QString& group : groups) settings_->remove(group);
+    settings_->remove(QStringLiteral("session/reopenTabs")); // its group also has the open tabs
     for (auto it = applied.cbegin(); it != applied.cend(); ++it) settings_->setValue(it.key(), it.value());
     applyColorScheme(settings_);
     applySidebar();
@@ -2164,8 +2175,18 @@ void MainWindow::importExport()
         const GroupDefaults mine = groupDefaults(settings_, text(o, "group"));
         if (mine.login.isEmpty() && mine.sshServer.isEmpty()) setGroupDefaults(settings_, text(o, "group"), {text(o, "login"), text(o, "sshServer")});
     }
-    importConnections(title, ConnectionStore::fromJson(root.value(QStringLiteral("connections")).toArray()),
-                      tr("Passwords aren't in exports: enter them with Edit, or when asked while connecting."), true);
+    std::vector<Connection> imported = ConnectionStore::fromJson(root.value(QStringLiteral("connections")).toArray());
+    QStringList running; // someone else's file: its shell commands would run here on the first double-click
+    for (const Connection& c : imported)
+        if (!c.option("preCommand").empty() || !c.option("postCommand").empty() || (c.protocol == Protocol::Local && !c.option("command").empty()))
+            running << QString::fromStdString(c.name);
+    if (!running.isEmpty() &&
+        QMessageBox::question(this, title,
+                              tr("These connections run commands on this computer when they open or close:\n%1\n\nKeep their commands?").arg(running.join(u'\n')),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        for (Connection& c : imported)
+            for (const char* key : {"preCommand", "postCommand", c.protocol == Protocol::Local ? "command" : "preCommand"}) c.options.erase(key);
+    importConnections(title, std::move(imported), tr("Passwords aren't in exports: enter them with Edit, or when asked while connecting."), true);
 }
 
 void MainWindow::duplicateSelected()
@@ -2222,11 +2243,11 @@ void MainWindow::connectTo(const std::string& id)
     recent.removeAll(QString::fromStdString(id));
     recent.prepend(QString::fromStdString(id));
     settings_->setValue(QStringLiteral("connections/recent"), recent.mid(0, 10));
-    if (found->protocol == Protocol::RDP) // RDP: a second session would log the first out
-        for (int i = 0; i < tabs_->count(); ++i)
-            if (tabs_->widget(i)->property("connectionId") == QString::fromStdString(id)) {
-                tabs_->setCurrentIndex(i);
-                if (RemoteView* view = currentView()) view->setFocus();
+    if (found->protocol == Protocol::RDP) // RDP: a second session would log the first out, also from a detached window
+        for (QScrollArea* page : findChildren<QScrollArea*>())
+            if (page->property("connectionId") == QString::fromStdString(id)) {
+                showPage(page);
+                page->widget()->setFocus();
                 return;
             }
     if (!serversKnown(*found)) return;
@@ -2353,12 +2374,27 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
 {
     int at = -1;
     SplitView* split = splitOf(replace ? replace : beside); // a reconnect or a new terminal there
+    auto* detached = replace && !split ? dynamic_cast<DetachedWindow*>(replace->window()) : nullptr;
     if (replace && split) replace->deleteLater();
-    else if (replace) {
+    else if (detached) { // its window stays, with the new one
+        disconnect(replace, &QObject::destroyed, detached, nullptr);
+        detached->takeCentralWidget();
+        replace->deleteLater();
+    } else if (replace) {
         at = tabs_->indexOf(replace);
         tabs_->removeTab(at);
         replace->deleteLater();
     }
+    const QPointer<QWidget> shown = tabs_->currentWidget();
+    auto intoWindow = [this, detached, shown](QWidget* page) { // added as a tab first: as every new session
+        if (!detached) return;
+        tabs_->removeTab(tabs_->indexOf(page));
+        if (const int i = tabs_->indexOf(shown); i >= 0) tabs_->setCurrentIndex(i);
+        detached->setCentralWidget(page);
+        page->show();
+        connect(page, &QObject::destroyed, detached, &QObject::deleteLater);
+        updateActiveList();
+    };
     // runs once the tab closes, unless a reconnect replaced it; a split's tab keeps it through reconnects
     auto armed = std::make_shared<bool>(true);
     auto runPostCommand = [this, &c, armed](QWidget* page) {
@@ -2409,8 +2445,11 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
                 status_->clearMessage(); // it was about the other one, which may be gone
             });
             addSessionTab(split, name, local ? tr("This computer") : QString::fromStdString(c.host), at);
+            intoWindow(split);
         } else {
-            terminal = addTerminalTab(c, address, at);
+            terminal = createTerminal(c, address);
+            addSessionTab(terminal, name, QString::fromStdString(c.host), at);
+            intoWindow(terminal);
         }
         if (!inSplit) runPostCommand(split ? static_cast<QWidget*>(split) : terminal);
         connect(terminal, &TerminalView::reconnectRequested, this, [this, terminal, c, armed] {
@@ -2443,6 +2482,7 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
     auto* view = qobject_cast<RemoteView*>(scroll->widget());
     scroll->setProperty("connectionId", QString::fromStdString(c.id)); // connecting again shows this tab (RDP)
     addSessionTab(scroll, name, QString::fromStdString(c.host), at);
+    intoWindow(scroll);
     runPostCommand(scroll);
     connect(view, &RemoteView::reconnectRequested, this, [this, scroll, view, c, armed] {
         *armed = false;
@@ -2451,13 +2491,6 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
     connect(view, &RemoteView::closeRequested, scroll, &QObject::deleteLater);
     view->setFocus();
     updateSessionActions(); // now that the view has its options
-}
-
-TerminalView* MainWindow::addTerminalTab(const Connection& c, const QString& address, int at, const QString& protocol)
-{
-    TerminalView* terminal = createTerminal(c, address, protocol);
-    addSessionTab(terminal, QString::fromStdString(c.name), c.protocol == Protocol::Local ? tr("This computer") : QString::fromStdString(c.host), at);
-    return terminal;
 }
 
 TerminalView* MainWindow::createTerminal(const Connection& c, const QString& address, const QString& protocol)
@@ -2612,12 +2645,7 @@ void MainWindow::openVmConsole(LibvirtVms* host, const std::string& uuid)
 #ifdef PORTAL_MUX_LIBVIRT
     const QString name = QStringLiteral("kvm:") + host->uri() + QLatin1Char('/') + QString::fromStdString(uuid);
     if (auto* tab = findChild<KvmGuest*>(name)) {
-        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
-            window->raise();
-            window->activateWindow();
-        } else {
-            tabs_->setCurrentIndex(tabs_->indexOf(tab));
-        }
+        showPage(tab);
         return;
     }
     const QPointer<LibvirtVms> alive = host;
@@ -2628,8 +2656,8 @@ void MainWindow::openVmConsole(LibvirtVms* host, const std::string& uuid)
         const bool serial = which == QLatin1String("serial");
         VmConsole* console = kvm_->console(host, uuid, [this, alive, uuid, where, serial](VmConsole* console) {
             if (!alive) return;
-            const auto vm = std::find_if(alive->vms().begin(), alive->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
-            if (vm == alive->vms().end()) return;
+            const LibvirtVms::Vm* vm = alive->vm(uuid);
+            if (!vm) return;
             if (serial) {
                 Connection c;
                 c.protocol = Protocol::Serial;
@@ -2648,28 +2676,18 @@ void MainWindow::openVmConsole(LibvirtVms* host, const std::string& uuid)
             console->setProperty("address", where + QStringLiteral("%1:%2").arg(QString::fromStdString(d.host)).arg(d.port > 0 ? d.port : d.number("tlsPort")));
             console->setDisplay(createDisplay(d));
         }, serial);
-        const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const LibvirtVms::Vm& v) { return v.uuid == uuid; });
+        const LibvirtVms::Vm* vm = host->vm(uuid);
         console->setProperty("protocol", serial ? QStringLiteral("Terminal")
-                                         : vm != host->vms().end() && vm->display ? protocolLabel(vm->display->protocol) : QStringLiteral("SPICE"));
+                                         : vm && vm->display ? protocolLabel(vm->display->protocol) : QStringLiteral("SPICE"));
         connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // an undefined VM's tab closes on its own
-        connect(console, &VmConsole::changed, this, [this] {
-            updateSessionActions();
-            updateStatusInfo();
-        });
+        connect(console, &VmConsole::changed, this, &MainWindow::sessionChanged);
         console->follow();
         return console;
     });
     if (!tab) return;
     tab->setObjectName(name);
     tab->setProperty("protocol", QStringLiteral("KVM"));
-    connect(tab, &GuestTab::pageChanged, this, [this, tab] {
-        updateSessionActions();
-        updateStatusInfo();
-        if (!tab->consoleShown()) return;
-        if (RemoteView* view = viewOf(tab)) view->setFocus();
-        else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
-    });
-    addSessionTab(tab, tab->name(), tab->windowTitle());
+    addGuestTab(tab, tab->name(), tab->windowTitle());
 #else
     (void)host;
     (void)uuid;
@@ -2681,12 +2699,7 @@ void MainWindow::openKvmHost(LibvirtVms* host)
 #ifdef PORTAL_MUX_LIBVIRT
     const QString name = QStringLiteral("kvmhost:") + host->uri();
     if (auto* tab = findChild<KvmHost*>(name)) {
-        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
-            window->raise();
-            window->activateWindow();
-        } else {
-            tabs_->setCurrentIndex(tabs_->indexOf(tab));
-        }
+        showPage(tab);
         return;
     }
     auto* tab = new KvmHost(host);
@@ -2808,12 +2821,7 @@ ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
 {
     const QString name = QStringLiteral("proxmox:") + key;
     if (auto* tab = findChild<ProxmoxSettings*>(name)) {
-        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
-            window->raise();
-            window->activateWindow();
-        } else {
-            tabs_->setCurrentIndex(tabs_->indexOf(tab));
-        }
+        showPage(tab);
         return tab;
     }
     ProxmoxSettings* tab = proxmox_->guestTab(key, [this, key](const QString& serial) -> QWidget* {
@@ -2822,24 +2830,14 @@ ProxmoxSettings* MainWindow::proxmoxTab(const QString& key)
         const bool terminal = key.section(QLatin1Char('/'), 2, 2) == QLatin1String("lxc") || !serial.isEmpty();
         console->setProperty("protocol", terminal ? QStringLiteral("Terminal") : QStringLiteral("VNC"));
         connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // a removed guest's tab closes on its own
-        connect(console, &VmConsole::changed, this, [this] {
-            updateSessionActions();
-            updateStatusInfo();
-        });
+        connect(console, &VmConsole::changed, this, &MainWindow::sessionChanged);
         console->follow();
         return console;
     });
     if (!tab) return nullptr;
     tab->setObjectName(name);
     tab->setProperty("protocol", QStringLiteral("Proxmox"));
-    connect(tab, &ProxmoxSettings::pageChanged, this, [this, tab] {
-        updateSessionActions();
-        updateStatusInfo();
-        if (!tab->consoleShown()) return;
-        if (RemoteView* view = viewOf(tab)) view->setFocus();
-        else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
-    });
-    addSessionTab(tab, tab->name(), tab->windowTitle());
+    addGuestTab(tab, tab->name(), tab->windowTitle());
     return tab;
 }
 
@@ -2860,10 +2858,10 @@ void MainWindow::openProxmoxConsole(const Connection& c, const QString&, QWidget
 void MainWindow::openHyperVConsole(const QString& hostId, const std::string& vmId)
 {
     const QString key = hostId + QLatin1Char('/') + QString::fromStdString(vmId);
-    for (int i = 0; i < tabs_->count(); ++i)
-        if (tabs_->widget(i)->property("hypervKey").toString() == key) {
-            tabs_->setCurrentIndex(i);
-            tabs_->widget(i)->setFocus();
+    for (VmConsole* page : findChildren<VmConsole*>()) // also in a detached window: one session per VM
+        if (page->property("hypervKey").toString() == key) {
+            showPage(page);
+            page->setFocus();
             return;
         }
     VmConsole* console = hyperv_->console(hostId, vmId, [this](VmConsole* console, const Connection& c) {
@@ -2884,12 +2882,7 @@ void MainWindow::openAzureConsole(const QString& key)
 {
     const QString name = QStringLiteral("azure:") + key;
     if (auto* tab = findChild<AzureGuest*>(name)) {
-        if (auto* window = dynamic_cast<DetachedWindow*>(tab->window())) {
-            window->raise();
-            window->activateWindow();
-        } else {
-            tabs_->setCurrentIndex(tabs_->indexOf(tab));
-        }
+        showPage(tab);
         return;
     }
     AzureGuest* tab = azure_->guestTab(key, [this, key](const QString&) -> QWidget* {
@@ -2908,23 +2901,14 @@ void MainWindow::openAzureConsole(const QString& key)
         if (!console) return nullptr;
         console->setProperty("protocol", protocolLabel(Protocol::Serial));
         connect(console, &VmConsole::closeRequested, console, &VmConsole::closeDisplay); // a deleted VM's tab closes on its own
-        connect(console, &VmConsole::changed, this, [this] {
-            updateSessionActions();
-            updateStatusInfo();
-        });
+        connect(console, &VmConsole::changed, this, &MainWindow::sessionChanged);
         console->follow();
         return console;
     });
     if (!tab) return;
     tab->setObjectName(name);
     tab->setProperty("protocol", QStringLiteral("Azure"));
-    connect(tab, &GuestTab::pageChanged, this, [this, tab] {
-        updateSessionActions();
-        updateStatusInfo();
-        if (!tab->consoleShown()) return;
-        if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
-    });
-    addSessionTab(tab, tab->name(), tab->name());
+    addGuestTab(tab, tab->name(), tab->name());
 }
 
 void MainWindow::openProxmoxTerminal(const QString&, QWidget* replace, const QString& name, const QString& address,
@@ -2956,6 +2940,33 @@ void MainWindow::openTestPattern()
     view->start(std::make_unique<rdc::TestPatternSession>(*view), RemoteView::Options{});
     view->setFocus();
     updateSessionActions();
+}
+
+void MainWindow::sessionChanged()
+{
+    updateSessionActions();
+    updateStatusInfo();
+}
+
+void MainWindow::addGuestTab(GuestTab* tab, const QString& name, const QString& toolTip) // a VM's tab: its console takes the keys when shown
+{
+    connect(tab, &GuestTab::pageChanged, this, [this, tab] {
+        sessionChanged();
+        if (!tab->consoleShown()) return;
+        if (RemoteView* view = viewOf(tab)) view->setFocus();
+        else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
+    });
+    addSessionTab(tab, name, toolTip);
+}
+
+void MainWindow::showPage(QWidget* page) // its tab, or its detached window
+{
+    if (auto* window = dynamic_cast<DetachedWindow*>(page->window())) {
+        window->raise();
+        window->activateWindow();
+    } else {
+        tabs_->setCurrentIndex(tabs_->indexOf(page));
+    }
 }
 
 void MainWindow::addSessionTab(QWidget* page, const QString& name, const QString& toolTip, int at)
@@ -3195,7 +3206,11 @@ void MainWindow::updateWindowTitle()
     setWindowTitle(title.isEmpty() ? QStringLiteral("Portal Mux") : tr("%1 — Portal Mux").arg(title));
 }
 
-void MainWindow::closeTab(int index) { delete tabs_->widget(index); }
+void MainWindow::closeTab(int index) // after asking, if it is live
+{
+    const QPointer<QWidget> page = tabs_->widget(index); // another tab may close while the question is open
+    if (page && confirmCloseTab(index) && page) delete page;
+}
 
 bool MainWindow::confirmCloseTab(int index)
 {
@@ -3254,6 +3269,8 @@ void MainWindow::detachTab(int index)
     applyToolBarStyle();
     auto* attach = bar->addAction(icons::lucide("undo-2"), tr("&Attach to the Main Window"));
     attach->setToolTip(tr("Back into a tab (closing this window does the same)"));
+    window->bar = bar;
+    window->attach = attach;
     connect(attach, &QAction::triggered, window, [this, window] { reattach(window); });
     fillSessionBar(bar, QList<QAction*>{attach, nullptr} + sessionTools(page));
     window->resize(size + QSize(0, bar->sizeHint().height()));
@@ -3339,6 +3356,8 @@ void MainWindow::updateSessionActions()
     QWidget* page = tabPage();
     fillSessionBar(sessionBar_, sessionTools(page));
     fillSessionBar(fullScreenBar_, sessionTools(page));
+    for (QWidget* top : QApplication::topLevelWidgets()) // a detached page's tools change too: a guest tab's console shown
+        if (auto* d = dynamic_cast<DetachedWindow*>(top); d && d->bar && d->page()) fillSessionBar(d->bar, QList<QAction*>{d->attach, nullptr} + sessionTools(d->page()));
     QList<QAction*> tools = sessionTools(page); // the toolbar's, then what has no button, Disconnect last
     if (page) {
         if (!tools.isEmpty() && tools.last() == disconnectAction_) tools.resize(tools.size() - 2);

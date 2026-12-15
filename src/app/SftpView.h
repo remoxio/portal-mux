@@ -29,7 +29,6 @@ public:
     ~SftpView() override;
 
     void start(const std::string& password = {}); // connects; password: if the parameters have none
-    bool started() const { return started_; }
     void follow(const QString& path);       // the terminal's folder, by OSC 7
     void followTitle(const QString& title); // "user@host: ~/dir", as many prompts set it, without OSC 7
     void refreshFollowing();                // lists the folder again if it follows the terminal

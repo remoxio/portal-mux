@@ -21,6 +21,7 @@ class LibvirtVms;
 class Folding;
 class AzureView;
 class HyperVView;
+class GuestTab;
 class ProxmoxSettings;
 class ProxmoxView;
 class QAction;
@@ -108,7 +109,6 @@ private:
                      Qt::Orientation orientation = Qt::Horizontal);
     QScrollArea* createDisplay(const rdc::Connection& connection);
     TerminalView* createTerminal(const rdc::Connection& connection, const QString& address, const QString& protocol = {});
-    TerminalView* addTerminalTab(const rdc::Connection& connection, const QString& address, int at, const QString& protocol = {}); // not started
     void openVmConsole(LibvirtVms* host, const std::string& uuid);
     void openKvmHost(LibvirtVms* host);
     void addVmTab(VmConsole* console); // named by its windowTitle()
@@ -151,6 +151,9 @@ private:
     void updateWindowTitle();
     void updateStatusInfo();
     void closeTab(int index);
+    void showPage(QWidget* page);
+    void addGuestTab(GuestTab* tab, const QString& name, const QString& toolTip);
+    void sessionChanged(); // its toolbar and status bar
     RemoteView* currentView() const;
     void updateSessionActions();
     QList<QAction*> sessionTools(QWidget* page) const; // its kind's toolbar, nullptr between groups
