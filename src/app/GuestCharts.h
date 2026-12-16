@@ -2,12 +2,30 @@
 
 #include "app/Proxmox.h"
 
+#include <QScrollArea>
 #include <QWidget>
 
 #include <memory>
 #include <vector>
 
+class QGridLayout;
 class QPushButton;
+
+// a guest's Summary: a header row, then the cells in pairs as Proxmox's web UI when the first fits twice, else one under another
+class ChartPage : public QScrollArea {
+public:
+    ChartPage(QWidget* header, std::vector<QWidget*> cells, QWidget* parent = nullptr);
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
+private:
+    void arrange();
+    QGridLayout* grid_;
+    std::vector<QWidget*> cells_;
+    int columns_ = 0;
+};
 
 // One of Proxmox's web UI graphs: fields over time, with a tooltip of the values under the mouse.
 class RrdChart : public QWidget {

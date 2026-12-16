@@ -11,7 +11,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
@@ -82,7 +81,9 @@ KvmOverview::KvmOverview(LibvirtVms* host, std::string uuid, QWidget* parent) : 
     notesLayout->addWidget(description_, 1);
     notesLayout->addWidget(edit, 0, Qt::AlignRight);
 
-    auto* top = new QHBoxLayout;
+    auto* topWidget = new QWidget;
+    auto* top = new QHBoxLayout(topWidget);
+    top->setContentsMargins(0, 0, 0, 0);
     top->addWidget(box_, 1);
     top->addWidget(notes, 1);
 
@@ -91,22 +92,14 @@ KvmOverview::KvmOverview(LibvirtVms* host, std::string uuid, QWidget* parent) : 
                new RrdChart(tr("Memory Usage"), {{u"maxmem"_s, tr("Total"), green}, {u"mem"_s, tr("Used"), blue}}, RrdChart::Bytes),
                new RrdChart(tr("Network Traffic"), {{u"netin"_s, tr("Incoming"), blue}, {u"netout"_s, tr("Outgoing"), green}}, RrdChart::Rate),
                new RrdChart(tr("Disk IO"), {{u"diskread"_s, tr("Reads"), blue}, {u"diskwrite"_s, tr("Writes"), green}}, RrdChart::Rate)};
-    auto* content = new QWidget;
-    auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(0, 0, 8, 0);
-    layout->addLayout(top);
-    auto* since = new QLabel(tr("Since this tab opened, every 2 seconds:"));
+    auto* since = new QLabel(tr("Graphs since this tab opened, every 2 seconds"));
     since->setForegroundRole(QPalette::PlaceholderText);
-    layout->addWidget(since);
-    for (RrdChart* c : charts_) layout->addWidget(c);
-    layout->addStretch();
-    auto* scroll = new QScrollArea;
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidget(content);
+    since->setAlignment(Qt::AlignRight);
+    std::vector<QWidget*> cells{topWidget}; // status and description, then the graphs
+    cells.insert(cells.end(), charts_.begin(), charts_.end());
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
-    outer->addWidget(scroll);
+    outer->addWidget(new ChartPage(since, cells));
 
     timer_.setInterval(2000);
     connect(&timer_, &QTimer::timeout, this, &KvmOverview::sample);

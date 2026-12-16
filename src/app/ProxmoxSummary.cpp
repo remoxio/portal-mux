@@ -24,7 +24,6 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QRegularExpression>
-#include <QScrollArea>
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QToolTip>
@@ -88,9 +87,8 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
     notesLayout->addWidget(notes_, 1);
     notesLayout->addWidget(edit, 0, Qt::AlignRight);
 
-    top_ = new QWidget;
-    top_->installEventFilter(this); // its width grows once the status is in
-    auto* top = new QHBoxLayout(top_);
+    auto* topWidget = new QWidget;
+    auto* top = new QHBoxLayout(topWidget);
     top->setContentsMargins(0, 0, 0, 0);
     top->addWidget(statusBox_, 1);
     top->addWidget(notesBox, 1);
@@ -113,28 +111,21 @@ ProxmoxSummary::ProxmoxSummary(ProxmoxClient* client, proxmox::Guest guest, QWid
     pick->addWidget(timeframe_);
 
     const QColor blue(0x11, 0x5f, 0xa6), green(0x94, 0xae, 0x0a), yellow(0xff, 0xd1, 0x3e), red(0xa6, 0x11, 0x20);
-    charts_ = {new RrdChart(tr("CPU Usage"), {{QStringLiteral("cpu"), tr("CPU usage"), blue}}, RrdChart::Percent),
-               new RrdChart(tr("Memory Usage"), {{QStringLiteral("maxmem"), tr("Total"), green}, {QStringLiteral("mem"), tr("Used"), blue}}, RrdChart::Bytes),
-               new RrdChart(tr("Network Traffic"), {{QStringLiteral("netin"), tr("Incoming"), blue}, {QStringLiteral("netout"), tr("Outgoing"), green}}, RrdChart::Rate),
-               new RrdChart(tr("Disk IO"), {{QStringLiteral("diskread"), tr("Reads"), blue}, {QStringLiteral("diskwrite"), tr("Writes"), green}}, RrdChart::Rate),
-               new RrdChart(tr("CPU Pressure Stall"), {{QStringLiteral("pressurecpusome"), tr("Some"), yellow}, {QStringLiteral("pressurecpufull"), tr("Full"), red}}, RrdChart::Percent),
-               new RrdChart(tr("IO Pressure Stall"), {{QStringLiteral("pressureiosome"), tr("Some"), yellow}, {QStringLiteral("pressureiofull"), tr("Full"), red}}, RrdChart::Percent),
-               new RrdChart(tr("Memory Pressure Stall"), {{QStringLiteral("pressurememorysome"), tr("Some"), yellow}, {QStringLiteral("pressurememoryfull"), tr("Full"), red}}, RrdChart::Percent)};
+    if (!guest_.isTemplate) // a template has no graphs
+        charts_ = {new RrdChart(tr("CPU Usage"), {{QStringLiteral("cpu"), tr("CPU usage"), blue}}, RrdChart::Percent),
+                   new RrdChart(tr("Memory Usage"), {{QStringLiteral("maxmem"), tr("Total"), green}, {QStringLiteral("mem"), tr("Used"), blue}}, RrdChart::Bytes),
+                   new RrdChart(tr("Network Traffic"), {{QStringLiteral("netin"), tr("Incoming"), blue}, {QStringLiteral("netout"), tr("Outgoing"), green}}, RrdChart::Rate),
+                   new RrdChart(tr("Disk IO"), {{QStringLiteral("diskread"), tr("Reads"), blue}, {QStringLiteral("diskwrite"), tr("Writes"), green}}, RrdChart::Rate),
+                   new RrdChart(tr("CPU Pressure Stall"), {{QStringLiteral("pressurecpusome"), tr("Some"), yellow}, {QStringLiteral("pressurecpufull"), tr("Full"), red}}, RrdChart::Percent),
+                   new RrdChart(tr("IO Pressure Stall"), {{QStringLiteral("pressureiosome"), tr("Some"), yellow}, {QStringLiteral("pressureiofull"), tr("Full"), red}}, RrdChart::Percent),
+                   new RrdChart(tr("Memory Pressure Stall"), {{QStringLiteral("pressurememorysome"), tr("Some"), yellow}, {QStringLiteral("pressurememoryfull"), tr("Full"), red}}, RrdChart::Percent)};
 
-    auto* content = new QWidget;
-    grid_ = new QGridLayout(content);
-    grid_->setContentsMargins(0, 0, 8, 0);
-    grid_->addWidget(picker, 0, 0, 1, 2);
-    for (RrdChart* chart : charts_) chart->setVisible(!guest_.isTemplate);
     picker->setVisible(!guest_.isTemplate);
-    arrange();
-    auto* scroll = new QScrollArea;
-    scroll->setWidgetResizable(true);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidget(content);
+    std::vector<QWidget*> cells{topWidget}; // status and notes, then the graphs
+    cells.insert(cells.end(), charts_.begin(), charts_.end());
     auto* outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
-    outer->addWidget(scroll);
+    outer->addWidget(new ChartPage(picker, cells));
 
     timer_.setInterval(5000);
     connect(&timer_, &QTimer::timeout, this, &ProxmoxSummary::refresh);
@@ -145,39 +136,6 @@ void ProxmoxSummary::setConfig(const QString& notes, bool unprivileged)
     notes_->setMarkdown(notes);
     notes_->setPlaceholderText(tr("No notes"));
     if (unprivileged_.value) unprivileged_.value->setText(unprivileged ? tr("Yes") : tr("No"));
-}
-
-void ProxmoxSummary::resizeEvent(QResizeEvent* event)
-{
-    QWidget::resizeEvent(event);
-    arrange();
-}
-
-bool ProxmoxSummary::eventFilter(QObject* watched, QEvent* event)
-{
-    if (watched == top_ && event->type() == QEvent::LayoutRequest) arrange();
-    return QWidget::eventFilter(watched, event);
-}
-
-void ProxmoxSummary::arrange()
-{
-    // from its own width, not the scroll area's: a scroll bar coming and going can't flip it
-    const int room = width() - 8 - style()->pixelMetric(QStyle::PM_ScrollBarExtent) - grid_->horizontalSpacing();
-    const int columns = guest_.isTemplate || room < 2 * top_->minimumSizeHint().width() ? 1 : 2;
-    for (int c : {0, 1}) grid_->setColumnMinimumWidth(c, columns == 2 ? room / 2 : 0); // equal: the grid would give status and notes their preferred width first
-    if (columns == columns_) return;
-    columns_ = columns;
-    std::vector<QWidget*> cells{top_}; // status and notes, then the graphs: in pairs, or one under another
-    cells.insert(cells.end(), charts_.begin(), charts_.end());
-    for (int r = 0; r < grid_->rowCount(); ++r) grid_->setRowStretch(r, 0);
-    for (int i = 0; i < int(cells.size()); ++i) {
-        grid_->removeWidget(cells[i]);
-        if (columns == 2) grid_->addWidget(cells[i], 1 + i / 2, i % 2);
-        else grid_->addWidget(cells[i], 1 + i, 0, 1, 2);
-    }
-    grid_->setColumnStretch(0, 1);
-    grid_->setColumnStretch(1, columns == 2 ? 1 : 0);
-    grid_->setRowStretch(columns == 2 ? 2 + int(cells.size() - 1) / 2 : 1 + int(cells.size()), 1);
 }
 
 void ProxmoxSummary::showEvent(QShowEvent* event)

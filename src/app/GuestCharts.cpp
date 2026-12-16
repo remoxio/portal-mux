@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -17,6 +18,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QStyle>
 #include <QToolButton>
 #include <QToolTip>
 #include <QTreeWidget>
@@ -24,6 +26,50 @@
 
 #include <algorithm>
 #include <cmath>
+
+ChartPage::ChartPage(QWidget* header, std::vector<QWidget*> cells, QWidget* parent) : QScrollArea(parent), cells_(std::move(cells))
+{
+    auto* content = new QWidget;
+    grid_ = new QGridLayout(content);
+    grid_->setContentsMargins(0, 0, 8, 0);
+    grid_->addWidget(header, 0, 0, 1, 2);
+    cells_.front()->installEventFilter(this); // its width grows once its values are in
+    setWidgetResizable(true);
+    setFrameShape(QFrame::NoFrame);
+    setWidget(content);
+    arrange();
+}
+
+void ChartPage::resizeEvent(QResizeEvent* event)
+{
+    QScrollArea::resizeEvent(event);
+    arrange();
+}
+
+bool ChartPage::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == cells_.front() && event->type() == QEvent::LayoutRequest) arrange();
+    return QScrollArea::eventFilter(watched, event);
+}
+
+void ChartPage::arrange()
+{
+    // from its own width, not the viewport's: a scroll bar coming and going can't flip it
+    const int room = width() - 8 - style()->pixelMetric(QStyle::PM_ScrollBarExtent) - grid_->horizontalSpacing();
+    const int columns = cells_.size() < 2 || room < 2 * cells_.front()->minimumSizeHint().width() ? 1 : 2;
+    for (int c : {0, 1}) grid_->setColumnMinimumWidth(c, columns == 2 ? room / 2 : 0); // equal: the grid would give the first its preferred width first
+    if (columns == columns_) return;
+    columns_ = columns;
+    for (int r = 0; r < grid_->rowCount(); ++r) grid_->setRowStretch(r, 0);
+    for (int i = 0; i < int(cells_.size()); ++i) {
+        grid_->removeWidget(cells_[i]);
+        if (columns == 2) grid_->addWidget(cells_[i], 1 + i / 2, i % 2);
+        else grid_->addWidget(cells_[i], 1 + i, 0, 1, 2);
+    }
+    grid_->setColumnStretch(0, 1);
+    grid_->setColumnStretch(1, columns == 2 ? 1 : 0);
+    grid_->setRowStretch(columns == 2 ? 2 + int(cells_.size() - 1) / 2 : 1 + int(cells_.size()), 1);
+}
 
 void RrdChart::paintEvent(QPaintEvent*)
 {

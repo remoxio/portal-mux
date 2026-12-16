@@ -8,7 +8,6 @@
 
 class ProxmoxClient;
 class QComboBox;
-class QGridLayout;
 class QGroupBox;
 class QLabel;
 class QPushButton;
@@ -30,8 +29,6 @@ signals:
 protected:
     void showEvent(QShowEvent* event) override;
     void hideEvent(QHideEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
-    bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
     struct Row {
@@ -41,7 +38,6 @@ private:
     void refresh();
     void loadGraphs();
     void showStatus(const QByteArray& json);
-    void arrange(); // two columns as the web UI's when both fit, else one
 
     QPointer<ProxmoxClient> client_;
     proxmox::Guest guest_;
@@ -54,7 +50,4 @@ private:
     QTextBrowser* notes_;
     QComboBox* timeframe_;
     std::vector<RrdChart*> charts_;
-    QWidget* top_;
-    QGridLayout* grid_;
-    int columns_ = 0;
 };
