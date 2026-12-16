@@ -75,6 +75,7 @@ public:
         bar_->setDrawBase(true);
 #endif
         bar_->setExpanding(false);
+        bar_->setFocusPolicy(Qt::NoFocus); // Breeze underlines the focused tab; the sessions take the keys anyway
         connect(bar_, &QTabBar::currentChanged, this, [this](int index) {
             if (index >= 0 && index < stack_->count()) stack_->setCurrentIndex(index);
             emit currentChanged(index);
