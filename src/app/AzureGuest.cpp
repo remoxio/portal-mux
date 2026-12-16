@@ -1,4 +1,5 @@
 #include "app/AzureGuest.h"
+#include "app/CodeEditor.h"
 #include "app/GuestCharts.h"
 #include "app/Icons.h"
 #include "app/Prompts.h"
@@ -539,9 +540,7 @@ QWidget* AzureGuest::runPage()
     parameters->verticalHeader()->hide();
     parameters->setMaximumHeight(120);
     parameters->hide();
-    auto* script = new QPlainTextEdit;
-    script->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    script->setLineWrapMode(QPlainTextEdit::NoWrap);
+    auto* script = new CodeEditor(syntax::Language::Shell);
     auto* run = button("play", tr("R&un"));
     QLabel* note = noteLabel();
     auto* output = new QPlainTextEdit;
@@ -587,6 +586,7 @@ QWidget* AzureGuest::runPage()
         const QString id = command->currentData().toString();
         const bool own = isScript(id), wasBuiltIn = script->isReadOnly();
         script->setReadOnly(!own);
+        if (const Vm* v = vm()) script->setLanguage(v->os == "Windows" ? syntax::Language::PowerShell : syntax::Language::Shell);
         about->setText(command->currentData(Qt::ToolTipRole).toString());
         auto fill = [=](const QJsonObject& d) {
             if (!own) script->setPlainText(QVariant(d.value(u"script"_s).toVariant()).toStringList().join(QLatin1Char('\n')));

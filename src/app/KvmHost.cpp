@@ -1,5 +1,6 @@
 #include "app/KvmHost.h"
 #include "app/GuestCharts.h"
+#include "app/CodeEditor.h"
 #include "app/DomainXml.h"
 #include "app/Icons.h"
 #include "app/KvmActions.h"
@@ -556,9 +557,7 @@ void KvmHost::editXml(bool network)
     if (xml.isEmpty()) return warn(error);
     QDialog d(this);
     d.setWindowTitle(tr("Edit XML: %1").arg(object));
-    auto* text = new QPlainTextEdit(xml);
-    text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    text->setLineWrapMode(QPlainTextEdit::NoWrap);
+    auto* text = new CodeEditor(syntax::Language::Xml, xml);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);

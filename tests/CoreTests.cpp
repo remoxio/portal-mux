@@ -25,6 +25,8 @@
 #include <QDomDocument>
 #include <QFile>
 #include <QUrlQuery>
+#include "app/CodeSyntax.h"
+
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -855,6 +857,31 @@ static void importTests()
     assert(importMremoteng(R"(<Connections FullFileEncryption="True">xyz</Connections>)", &error).empty() && error.contains("encrypted"));
 }
 
+static void codeSyntaxTests()
+{
+    using namespace Qt::StringLiterals;
+    using syntax::Kind;
+    using syntax::Language;
+    auto kinds = [](Language l, const QString& line, int& state) {
+        QList<std::tuple<int, int, Kind>> out;
+        for (const syntax::Span& s : syntax::spans(l, line, state)) out.append({s.start, s.length, s.kind});
+        return out;
+    };
+    int state = 0;
+    assert(kinds(Language::Xml, u"<disk type=\"file\"> <!-- a"_s, state) ==
+           (QList<std::tuple<int, int, Kind>>{{0, 5, Kind::Tag}, {6, 4, Kind::Attribute}, {11, 6, Kind::Value}, {17, 1, Kind::Tag}, {19, 6, Kind::Comment}}));
+    assert(kinds(Language::Xml, u"b --> <a/>"_s, state) == (QList<std::tuple<int, int, Kind>>{{0, 5, Kind::Comment}, {6, 2, Kind::Tag}, {8, 2, Kind::Tag}}));
+    assert(state == 0 && kinds(Language::Xml, u"<a>x=\"y\" > </a>"_s, state).size() == 4); // text isn't attributes
+    assert(kinds(Language::Xml, u"<source"_s, state).size() == 1 && kinds(Language::Xml, u"  file=\"/x\"/>"_s, state).size() == 3 && state == 0);
+    assert(kinds(Language::Shell, u"echo \"a # b\" # c $HOME"_s, state) == (QList<std::tuple<int, int, Kind>>{{5, 7, Kind::Value}, {13, 9, Kind::Comment}}));
+    assert(kinds(Language::Shell, u"if [ $x ]; then a#b; fi"_s, state).size() == 4); // "a#b" isn't a comment
+    assert(kinds(Language::PowerShell, u"Get-Item $p -EQ 1 # x"_s, state) ==
+           (QList<std::tuple<int, int, Kind>>{{0, 8, Kind::Command}, {9, 2, Kind::Variable}, {12, 3, Kind::Keyword}, {18, 3, Kind::Comment}}));
+    assert(kinds(Language::PowerShell, u"<# a"_s, state).size() == 1 && state == 1);
+    assert(kinds(Language::PowerShell, u"b #> 'it''s'"_s, state) == (QList<std::tuple<int, int, Kind>>{{0, 4, Kind::Comment}, {5, 7, Kind::Value}}) && state == 0);
+    assert(syntax::spans(Language::Plain, u"<a>"_s, state).isEmpty());
+}
+
 static void localTerminalTests()
 {
     ConnectionStore empty(QStringLiteral("/nonexistent/connections.json"));
@@ -920,6 +947,7 @@ int main()
 {
     vtermResizeTests();
     importTests();
+    codeSyntaxTests();
     localTerminalTests();
     azureTests();
     hypervTests();

@@ -1,4 +1,5 @@
 #include "app/KvmGuest.h"
+#include "app/CodeEditor.h"
 #include "app/Icons.h"
 #include "app/KvmActions.h"
 #include "app/KvmOverview.h"
@@ -54,9 +55,7 @@ KvmGuest::KvmGuest(LibvirtVms* host, std::string uuid, MakeConsole makeConsole, 
     addWidgetPage(tr("Snapshots"), "rotate-ccw-clock", new KvmSnapshots(host, uuid_));
 
     auto* xmlPage = new QWidget;
-    xml_ = new QPlainTextEdit;
-    xml_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    xml_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    xml_ = new CodeEditor(syntax::Language::Xml);
     applyXml_ = new QPushButton(tr("&Apply"));
     resetXml_ = new QPushButton(tr("&Reset"));
     for (QPushButton* b : {applyXml_, resetXml_}) b->setAutoDefault(false);
@@ -391,9 +390,7 @@ void KvmGuest::editXml()
     if (!r || r->tag.isEmpty() || r->index < 0) return;
     const QString id = r->id;
     Window w(this, tr("Edit XML: %1").arg(r->title));
-    auto* text = new QPlainTextEdit(domxml::elementXml(domxml::device(root(), r->index)));
-    text->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    text->setLineWrapMode(QPlainTextEdit::NoWrap);
+    auto* text = new CodeEditor(syntax::Language::Xml, domxml::elementXml(domxml::device(root(), r->index)));
     text->setMinimumSize(560, 320);
     w.add(Window::Wide, QString(), text);
     if (!w.run()) return;
