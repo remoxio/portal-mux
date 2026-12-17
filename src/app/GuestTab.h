@@ -17,6 +17,7 @@ public:
     bool consoleShown() const;
     QWidget* shownConsole() const; // the console on the shown page, once made
     void setFullScreen(bool on);  // its console alone
+    void setPagesShown(bool on);  // off: a console page fills the tab
 
 signals:
     void pageChanged();
@@ -33,6 +34,8 @@ protected:
     QLabel* note_; // under the pages
 
 private:
+    void place();
     QWidget* railBox_;
+    bool fullScreen_ = false, pagesShown_ = true;
     std::map<QWidget*, QString> consoles_; // console pages: which
 };

@@ -554,6 +554,14 @@ MainWindow::MainWindow(QWidget* parent)
         if (on && terminal->property("sessionState").toInt() == int(SessionState::Connected))
             if (auto* files = qobject_cast<SftpView*>(terminal->sidePanel())) files->start(terminal->takeTypedPassword());
     });
+    pagesAction_ = new QAction(icons::lucide("panel-left"), tr("&Pages"), this);
+    pagesAction_->setCheckable(true);
+    pagesAction_->setChecked(settings_->value(QStringLiteral("guest/pages"), true).toBool());
+    pagesAction_->setToolTip(tr("The list of pages beside a VM's console; off: the console fills the tab"));
+    connect(pagesAction_, &QAction::toggled, this, [this](bool on) {
+        settings_->setValue(QStringLiteral("guest/pages"), on);
+        for (auto* guest : findChildren<GuestTab*>()) guest->setPagesShown(on);
+    });
     detachAction_ = new QAction(icons::lucide("external-link"), tr("&Detach Tab"), this);
     detachAction_->setToolTip(tr("This session in its own window; closing the window puts it back"));
     connect(detachAction_, &QAction::triggered, this, [this] { detachTab(tabs_->currentIndex()); });
@@ -2958,6 +2966,7 @@ void MainWindow::addGuestTab(GuestTab* tab, const QString& name, const QString& 
         if (RemoteView* view = viewOf(tab)) view->setFocus();
         else if (TerminalView* terminal = terminalOf(tab)) terminal->setFocus();
     });
+    tab->setPagesShown(pagesAction_->isChecked());
     addSessionTab(tab, name, toolTip);
 }
 
@@ -3313,6 +3322,7 @@ QList<QAction*> MainWindow::sessionTools(QWidget* page) const
     if (qobject_cast<VmConsole*>(page) || guest) tools << page->actions() << nullptr; // its power buttons
     if (guest && !guest->consoleShown()) return tools << disconnectAction_; // closes its tab, the console too
     tools << fullScreenAction_;
+    if (guest) tools << pagesAction_;
     if (viewOf(page)) {
         tools << scaleAction_ << nullptr << screenshotAction_;
         if (!is({"Moonlight", "Test"})) tools << clipboardAction_;

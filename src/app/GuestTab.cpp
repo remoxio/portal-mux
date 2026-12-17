@@ -20,6 +20,7 @@ GuestTab::GuestTab(MakeConsole makeConsole, QWidget* parent) : QWidget(parent), 
         QWidget* page = stack_->currentWidget();
         if (const auto c = consoles_.find(page); c != consoles_.end() && page->layout()->isEmpty() && makeConsole_)
             if (QWidget* console = makeConsole_(c->second)) page->layout()->addWidget(console);
+        place();
         shown();
         emit pageChanged();
     });
@@ -53,8 +54,21 @@ QWidget* GuestTab::shownConsole() const
 
 void GuestTab::setFullScreen(bool on)
 {
-    railBox_->setVisible(!on);
-    layout()->setContentsMargins(on ? QMargins() : QMargins(12, 12, 12, 12));
+    fullScreen_ = on;
+    place();
+}
+
+void GuestTab::setPagesShown(bool on)
+{
+    pagesShown_ = on;
+    place();
+}
+
+void GuestTab::place()
+{
+    const bool alone = fullScreen_ || (!pagesShown_ && consoleShown()); // other pages keep the list: it leads back
+    railBox_->setVisible(!alone);
+    layout()->setContentsMargins(alone ? QMargins() : QMargins(12, 12, 12, 12));
 }
 
 void GuestTab::addWidgetPage(const QString& title, const char* icon, QWidget* widget)

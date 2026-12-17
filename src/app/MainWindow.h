@@ -196,7 +196,7 @@ private:
     QMenu *sendKeysMenu_, *snippetsMenu_;
     QAction *toolBarAction_, *sidebarAction_, *statusBarAction_, *tabBarAction_;
     QActionGroup* toolBarStyle_ = nullptr; // macOS: Icon Only, Icon and Text, Text Only
-    QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *copyKeyAction_, *typeAllAction_;
+    QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *pagesAction_, *copyKeyAction_, *typeAllAction_;
     QMenu* splitMenu_;
     QList<QAction*> viewToggles_; // View menu: Show KVM Manager, Show Proxmox
     struct SidebarView {
