@@ -48,6 +48,8 @@ public:
 private:
     void post(std::function<void()> task);
     void run(std::stop_token stop, Done opened);
+    std::string connect(); // a new SSH and SFTP session in place of the old, on the worker
+    bool alive() const;
     std::string error(const std::string& what) const;
     void call(std::function<int()> op, std::string failure, Done done); // op returns 0 on success
     int removeTree(const std::string& path);
@@ -61,7 +63,10 @@ private:
     SessionListener& listener_;
     SshConnection::Params params_;
     std::unique_ptr<SshConnection> ssh_;
+    SshConnection* opening_ = nullptr;
+    std::mutex sshMutex_; // stop() aborts these from the UI thread
     sftp_session sftp_ = nullptr;
+    std::string lost_; // why reopening a dropped connection failed
     std::string home_;
     std::mutex mutex_;
     std::condition_variable wake_;

@@ -28,7 +28,6 @@ SftpClient::SftpClient(SessionListener& listener, SshConnection::Params params)
 void SftpClient::start(Done opened)
 {
     if (worker_.joinable()) return;
-    if (!local()) ssh_ = std::make_unique<SshConnection>(listener_, params_);
     worker_ = std::jthread([this, opened = std::move(opened)](std::stop_token st) { run(st, opened); });
 }
 
@@ -36,7 +35,11 @@ void SftpClient::stop()
 {
     if (!worker_.joinable()) return;
     worker_.request_stop();
-    if (ssh_) ssh_->abort();
+    {
+        std::lock_guard lock(sshMutex_);
+        if (ssh_) ssh_->abort();
+        if (opening_) opening_->abort();
+    }
     wake_.notify_all();
     worker_.join();
 }
@@ -52,6 +55,7 @@ void SftpClient::post(std::function<void()> task)
 
 std::string SftpClient::error(const std::string& what) const
 {
+    if (!lost_.empty()) return what + ": " + lost_;
     const int code = sftp_ ? sftp_get_error(sftp_) : 0;
     switch (code) {
     case SSH_FX_NO_SUCH_FILE: return what + ": no such file";
@@ -71,17 +75,7 @@ void SftpClient::run(std::stop_token stop, Done opened)
         std::error_code ec;
         home_ = home ? home : fs::current_path(ec).string();
     } else {
-        if (!ssh_->open([&] { return stop.stop_requested(); })) {
-            opened(stop.stop_requested() || ssh_->error().empty() ? "cancelled" : ssh_->error());
-            return;
-        }
-        sftp_ = sftp_new(ssh_->session());
-        if (!sftp_ || sftp_init(sftp_) != SSH_OK) {
-            opened(error("Could not start SFTP"));
-            if (sftp_) sftp_free(sftp_);
-            sftp_ = nullptr;
-            return;
-        }
+        if (std::string failure = connect(); !failure.empty()) return opened(failure);
         if (char* path = sftp_canonicalize_path(sftp_, ".")) {
             home_ = path;
             ssh_string_free_char(path);
@@ -97,11 +91,43 @@ void SftpClient::run(std::stop_token stop, Done opened)
             wake_.wait(lock, [&] { return !tasks_.empty() || stop.stop_requested(); });
             tasks.swap(tasks_);
         }
-        for (auto& t : tasks) t();
+        for (auto& t : tasks) {
+            if (!local() && !alive()) connect(); // dropped overnight or by the network: the terminal's own keeps alive, this one not
+            t();
+        }
     }
     if (sftp_) sftp_free(sftp_);
     sftp_ = nullptr;
 }
+
+std::string SftpClient::connect()
+{
+    const std::stop_token stop = worker_.get_stop_token();
+    auto ssh = std::make_unique<SshConnection>(listener_, params_);
+    {
+        std::lock_guard lock(sshMutex_);
+        opening_ = ssh.get();
+    }
+    std::string failure;
+    sftp_session sftp = nullptr;
+    if (!ssh->open([&] { return stop.stop_requested(); })) {
+        failure = stop.stop_requested() || ssh->error().empty() ? "cancelled" : ssh->error();
+    } else if (sftp = sftp_new(ssh->session()); !sftp || sftp_init(sftp) != SSH_OK) {
+        failure = "Could not start SFTP: " + (sftp ? "SFTP error " + std::to_string(sftp_get_error(sftp)) + ", " : "") + ssh->lastError();
+        if (sftp) sftp_free(sftp);
+        sftp = nullptr;
+    }
+    std::lock_guard lock(sshMutex_);
+    opening_ = nullptr;
+    lost_ = failure;
+    if (!sftp) return failure; // the old one stays, failing at once
+    if (sftp_) sftp_free(sftp_);
+    sftp_ = sftp;
+    ssh_ = std::move(ssh);
+    return "";
+}
+
+bool SftpClient::alive() const { return sftp_ && ssh_is_connected(ssh_->session()); }
 
 // a name a server could send to write elsewhere
 static bool unsafeName(const std::string& name)
@@ -121,6 +147,7 @@ void SftpClient::list(std::string path, std::function<void(std::vector<Entry>, s
             return done(std::move(entries), failure);
         }
         sftp_dir dir = sftp_opendir(sftp_, path.c_str());
+        if (!dir && !alive() && connect().empty()) dir = sftp_opendir(sftp_, path.c_str()); // found dropped just now: listing again is harmless
         if (!dir) return done({}, error("Cannot open " + path));
         std::vector<Entry> entries;
         while (sftp_attributes a = sftp_readdir(sftp_, dir)) {
