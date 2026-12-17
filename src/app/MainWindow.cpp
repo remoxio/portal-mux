@@ -976,7 +976,7 @@ MainWindow::MainWindow(QWidget* parent)
         tabs_->setCurrentIndex(item->data(0, IdRole).toInt());
     });
     connect(active_, &QTreeWidget::currentItemChanged, this, &MainWindow::updateSessionMoves);
-    connect(active_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
+    auto focusTab = [this](QTreeWidgetItem* item) {
         DetachedWindow* window = detachedOf(item);
         if (!window && !item->data(0, IdRole).isValid()) return;
         if (sidebarMode_ == SidebarMode::Overlay) setSidebar(SidebarMode::Collapsed, -1);
@@ -989,7 +989,9 @@ MainWindow::MainWindow(QWidget* parent)
         } else if (QWidget* page = tabPage()) {
             page->setFocus();
         }
-    });
+    };
+    connect(active_, &QTreeWidget::itemClicked, this, focusTab);
+    connect(active_, &QTreeWidget::itemDoubleClicked, this, focusTab); // its second press focused the list again
     connect(active_, &QWidget::customContextMenuRequested, this, [this](QPoint at) {
         QTreeWidgetItem* item = active_->itemAt(at);
         QMenu menu;
