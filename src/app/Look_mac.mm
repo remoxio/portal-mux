@@ -703,6 +703,23 @@ struct NativeMenu {
     std::vector<QPointer<QMenu>> shown;
 };
 
+// AppKit puts checkmarks in a column of their own before the icons, and titles without an icon at the icons' place:
+// with icons, a checkmark is one too and the others get a blank one, so marks and titles each line up
+void align(NSMenu* menu)
+{
+    NSArray<NSMenuItem*>* items = menu.itemArray;
+    if ([items indexOfObjectPassingTest:^BOOL(NSMenuItem* item, NSUInteger, BOOL*) { return item.image != nil; }] == NSNotFound) return;
+    NSImage* blank = [NSImage imageWithSize:NSMakeSize(16, 16) flipped:NO drawingHandler:^BOOL(NSRect) { return YES; }];
+    for (NSMenuItem* item in items) {
+        if (item.separatorItem) continue;
+        if (item.state == NSControlStateValueOn) {
+            item.image = [NSImage imageWithSystemSymbolName:@"checkmark" accessibilityDescription:@"checked"];
+            item.state = NSControlStateValueOff;
+        }
+        if (!item.image) item.image = blank;
+    }
+}
+
 NSMenu* build(QMenu* menu, NativeMenu& n)
 {
     emit menu->aboutToShow(); // fills a menu made when it opens
@@ -734,6 +751,7 @@ NSMenu* build(QMenu* menu, NativeMenu& n)
         }
         [native addItem:item];
     }
+    align(native);
     return native;
 }
 
