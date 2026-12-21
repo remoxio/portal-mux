@@ -4,9 +4,11 @@
 #include <QFont>
 #include <QFontDatabase>
 
+class QAction;
 class QFormLayout;
 class QLabel;
 class QMenu;
+class QPoint;
 class QPainter;
 class QPalette;
 class QRectF;
@@ -30,6 +32,8 @@ struct HintedRow {
 HintedRow hintedRow(QFormLayout* form, const QString& label, QWidget* field, const QString& hint = {});
 // once the form is in its dialog: shown, a widget without a parent would be a window
 void setHint(QLabel* hint, const QString& text);
+// a context menu at `at` in `over`: AppKit's on macOS (Look_mac.mm), else Qt's; the action picked
+QAction* popUp(QMenu* menu, QWidget* over, const QPoint& at);
 #ifdef Q_OS_MACOS
 // a dialog's title bar: the close button only, no line under it (Look_mac.mm)
 void dialogTitleBar(QWidget* dialog);

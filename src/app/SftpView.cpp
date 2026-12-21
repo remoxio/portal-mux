@@ -1,6 +1,7 @@
 #include "app/SftpView.h"
 #include "app/Addresses.h"
 #include "app/Icons.h"
+#include "app/Look.h"
 
 #include <QAbstractItemDelegate>
 #include <QAction>
@@ -138,7 +139,7 @@ SftpView::SftpView(rdc::SshConnection::Params params, QSettings* settings, bool 
         menu.addActions({rename_, delete_, permissions_});
         menu.addSeparator();
         menu.addAction(copyPath_);
-        menu.exec(list_->viewport()->mapToGlobal(pos));
+        look::popUp(&menu, list_->viewport(), pos);
     });
     connect(list_, &QTreeWidget::itemSelectionChanged, this, &SftpView::updateActions);
     connect(list_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int column) {

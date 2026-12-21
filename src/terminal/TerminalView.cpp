@@ -853,7 +853,7 @@ void TerminalView::contextMenuEvent(QContextMenuEvent* event)
     log->setChecked(bool(log_));
     if (log_) log->setToolTip(log_->fileName());
     menu.setToolTipsVisible(true);
-    menu.exec(event->globalPos());
+    look::popUp(&menu, this, event->pos());
 }
 
 void TerminalView::openFind()

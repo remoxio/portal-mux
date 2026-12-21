@@ -1,27 +1,59 @@
+#include "app/Icons.h"
+#include "app/Look.h"
+
 #include <QAbstractSpinBox>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QFocusFrame>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHash>
 #include <QIcon>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
+#include <QPointer>
 #include <QProxyStyle>
+#include <QPushButton>
 #include <QStyleHints>
 #include <QStyleOption>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTextEdit>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTranslator>
+#include <QWidgetAction>
+#include <QWindow>
 
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <memory>
 #include <utility>
+#include <vector>
+
+// a native menu's items send their tag here: the one picked
+@interface PortalMuxMenuTarget : NSObject
+@property NSInteger picked;
+@end
+
+@implementation PortalMuxMenuTarget
+- (void)pick:(NSMenuItem*)item
+{
+    self.picked = item.tag;
+}
+
+- (BOOL)worksWhenModal // its items stay enabled over a modal dialog
+{
+    return YES;
+}
+@end
 
 namespace {
 
@@ -33,6 +65,7 @@ public:
     int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget, QStyleHintReturn* data) const override
     {
         if (hint == SH_FormLayoutFieldGrowthPolicy) return QFormLayout::ExpandingFieldsGrow; // text fields to the edge, pop-ups fit
+        if (hint == SH_ComboBox_UseNativePopup) return true; // AppKit's pop-up menu
         return QProxyStyle::styleHint(hint, option, widget, data);
     }
 
@@ -483,14 +516,340 @@ public:
     bool isEmpty() const override { return false; }
 };
 
+QString plainText(const QString& text) // without mnemonics and the shortcut after a tab
+{
+    const QString label = text.section(QLatin1Char('\t'), 0, 0);
+    QString plain;
+    for (qsizetype i = 0; i < label.size(); ++i) {
+        if (label[i] == QLatin1Char('&') && ++i == label.size()) break; // "&&" is one "&"
+        plain += label[i];
+    }
+    return plain;
+}
+
+// the system's symbol for our icons and the icon theme's, as AppKit's own menus draw them
+const char* symbolFor(const QString& icon)
+{
+    static const QHash<QString, const char*> symbols{
+        {QStringLiteral("lucide:activity"), "waveform.path.ecg"},
+        {QStringLiteral("lucide:app-window"), "macwindow"},
+        {QStringLiteral("lucide:arrow-down"), "arrow.down"},
+        {QStringLiteral("lucide:arrow-right-left"), "arrow.left.arrow.right"},
+        {QStringLiteral("lucide:arrow-up"), "arrow.up"},
+        {QStringLiteral("lucide:bell"), "bell"},
+        {QStringLiteral("lucide:box"), "shippingbox"},
+        {QStringLiteral("lucide:calendar"), "calendar"},
+        {QStringLiteral("lucide:camera"), "camera"},
+        {QStringLiteral("lucide:chart-line"), "chart.xyaxis.line"},
+        {QStringLiteral("lucide:check"), "checkmark"},
+        {QStringLiteral("lucide:circuit-board"), "cpu"},
+        {QStringLiteral("lucide:clipboard"), "clipboard"},
+        {QStringLiteral("lucide:clipboard-paste"), "doc.on.clipboard"},
+        {QStringLiteral("lucide:clock"), "clock"},
+        {QStringLiteral("lucide:cloud"), "cloud"},
+        {QStringLiteral("lucide:columns-2"), "rectangle.split.2x1"},
+        {QStringLiteral("lucide:command"), "command"},
+        {QStringLiteral("lucide:copy"), "doc.on.doc"},
+        {QStringLiteral("lucide:cpu"), "cpu"},
+        {QStringLiteral("lucide:credit-card"), "creditcard"},
+        {QStringLiteral("lucide:database"), "cylinder"},
+        {QStringLiteral("lucide:dices"), "dice"},
+        {QStringLiteral("lucide:disc"), "opticaldisc"},
+        {QStringLiteral("lucide:download"), "arrow.down.circle"},
+        {QStringLiteral("lucide:ellipsis"), "ellipsis"},
+        {QStringLiteral("lucide:external-link"), "arrow.up.forward.square"},
+        {QStringLiteral("lucide:eye"), "eye"},
+        {QStringLiteral("lucide:eye-off"), "eye.slash"},
+        {QStringLiteral("lucide:file"), "doc"},
+        {QStringLiteral("lucide:file-text"), "doc.text"},
+        {QStringLiteral("lucide:folder"), "folder"},
+        {QStringLiteral("lucide:folder-input"), "folder"},
+        {QStringLiteral("lucide:folder-open"), "folder"},
+        {QStringLiteral("lucide:folder-plus"), "folder.badge.plus"},
+        {QStringLiteral("lucide:folders"), "folder"},
+        {QStringLiteral("lucide:funnel"), "line.3.horizontal.decrease"},
+        {QStringLiteral("lucide:globe"), "globe"},
+        {QStringLiteral("lucide:grid-2x2"), "square.grid.2x2"},
+        {QStringLiteral("lucide:hard-drive"), "internaldrive"},
+        {QStringLiteral("lucide:history"), "clock.arrow.circlepath"},
+        {QStringLiteral("lucide:hourglass"), "hourglass"},
+        {QStringLiteral("lucide:image"), "photo"},
+        {QStringLiteral("lucide:info"), "info.circle"},
+        {QStringLiteral("lucide:key-round"), "key"},
+        {QStringLiteral("lucide:keyboard"), "keyboard"},
+        {QStringLiteral("lucide:link"), "link"},
+        {QStringLiteral("lucide:list"), "list.bullet"},
+        {QStringLiteral("lucide:lock"), "lock"},
+        {QStringLiteral("lucide:log-out"), "rectangle.portrait.and.arrow.right"},
+        {QStringLiteral("lucide:map-pin"), "mappin"},
+        {QStringLiteral("lucide:maximize"), "arrow.up.left.and.arrow.down.right"},
+        {QStringLiteral("lucide:memory-stick"), "memorychip"},
+        {QStringLiteral("lucide:monitor"), "display"},
+        {QStringLiteral("lucide:moon"), "moon"},
+        {QStringLiteral("lucide:mouse-pointer-2"), "cursorarrow"},
+        {QStringLiteral("lucide:network"), "network"},
+        {QStringLiteral("lucide:panel-left"), "sidebar.left"},
+        {QStringLiteral("lucide:pause"), "pause"},
+        {QStringLiteral("lucide:pencil"), "pencil"},
+        {QStringLiteral("lucide:play"), "play"},
+        {QStringLiteral("lucide:plug"), "powerplug"},
+        {QStringLiteral("lucide:plus"), "plus"},
+        {QStringLiteral("lucide:power"), "power"},
+        {QStringLiteral("lucide:power-off"), "power"},
+        {QStringLiteral("lucide:printer"), "printer"},
+        {QStringLiteral("lucide:refresh-ccw"), "arrow.counterclockwise"},
+        {QStringLiteral("lucide:refresh-cw"), "arrow.clockwise"},
+        {QStringLiteral("lucide:rotate-ccw"), "arrow.counterclockwise"},
+        {QStringLiteral("lucide:rotate-cw"), "arrow.clockwise"},
+        {QStringLiteral("lucide:save"), "square.and.arrow.down"},
+        {QStringLiteral("lucide:scaling"), "arrow.up.left.and.arrow.down.right"},
+        {QStringLiteral("lucide:scroll-text"), "scroll"},
+        {QStringLiteral("lucide:search"), "magnifyingglass"},
+        {QStringLiteral("lucide:send"), "paperplane"},
+        {QStringLiteral("lucide:server"), "server.rack"},
+        {QStringLiteral("lucide:settings"), "gearshape"},
+        {QStringLiteral("lucide:share"), "square.and.arrow.up"},
+        {QStringLiteral("lucide:shield"), "shield"},
+        {QStringLiteral("lucide:shield-alert"), "exclamationmark.shield"},
+        {QStringLiteral("lucide:shield-check"), "checkmark.shield"},
+        {QStringLiteral("lucide:square"), "stop"},
+        {QStringLiteral("lucide:square-terminal"), "apple.terminal"},
+        {QStringLiteral("lucide:star"), "star"},
+        {QStringLiteral("lucide:tag"), "tag"},
+        {QStringLiteral("lucide:terminal"), "terminal"},
+        {QStringLiteral("lucide:text-cursor-input"), "character.cursor.ibeam"},
+        {QStringLiteral("lucide:trash"), "trash"},
+        {QStringLiteral("lucide:trash-2"), "trash"},
+        {QStringLiteral("lucide:undo-2"), "arrow.uturn.backward"},
+        {QStringLiteral("lucide:upload"), "arrow.up.circle"},
+        {QStringLiteral("lucide:user"), "person"},
+        {QStringLiteral("lucide:volume-2"), "speaker.wave.2"},
+        {QStringLiteral("lucide:wifi"), "wifi"},
+        {QStringLiteral("lucide:x"), "xmark"},
+        {QStringLiteral("lucide:zap"), "bolt"},
+        {QStringLiteral("edit-copy"), "doc.on.doc"},
+        {QStringLiteral("edit-cut"), "scissors"},
+        {QStringLiteral("edit-delete"), "trash"},
+        {QStringLiteral("edit-paste"), "doc.on.clipboard"},
+        {QStringLiteral("edit-redo"), "arrow.uturn.forward"},
+        {QStringLiteral("edit-undo"), "arrow.uturn.backward"},
+    };
+    return symbols.value(icon);
+}
+
+NSImage* menuImage(const QIcon& icon)
+{
+    if (icon.isNull()) return nil;
+    const QString name = icon.name();
+    if (const char* symbol = symbolFor(name))
+        if (NSImage* image = [NSImage imageWithSystemSymbolName:@(symbol) accessibilityDescription:nil]) return image;
+    QIcon shown = icon;
+    const bool lucide = name.startsWith(QLatin1String("lucide:"));
+    if (lucide) shown = icons::lucide(name.mid(7).toLatin1().constData(), Qt::black); // a template: AppKit colours it
+    else if (!name.isEmpty()) return nil; // the icon theme's, with no symbol: none rather than a foreign one
+    CGImageRef cg = shown.pixmap(QSize(16, 16), 2.0).toImage().toCGImage();
+    if (!cg) return nil;
+    NSImage* image = [[[NSImage alloc] initWithCGImage:cg size:NSMakeSize(16, 16)] autorelease];
+    CGImageRelease(cg);
+    [image setTemplate:lucide]; // "template" is C++'s
+    return image;
+}
+
+void setShortcut(NSMenuItem* item, const QKeySequence& sequence)
+{
+    if (sequence.isEmpty()) return;
+    const QKeyCombination combination = sequence[0];
+    const int key = combination.key();
+    unichar c = 0;
+    switch (key) {
+    case Qt::Key_Up: c = NSUpArrowFunctionKey; break;
+    case Qt::Key_Down: c = NSDownArrowFunctionKey; break;
+    case Qt::Key_Left: c = NSLeftArrowFunctionKey; break;
+    case Qt::Key_Right: c = NSRightArrowFunctionKey; break;
+    case Qt::Key_Home: c = NSHomeFunctionKey; break;
+    case Qt::Key_End: c = NSEndFunctionKey; break;
+    case Qt::Key_PageUp: c = NSPageUpFunctionKey; break;
+    case Qt::Key_PageDown: c = NSPageDownFunctionKey; break;
+    case Qt::Key_Delete: c = NSDeleteFunctionKey; break;
+    case Qt::Key_Backspace: c = NSBackspaceCharacter; break;
+    case Qt::Key_Return:
+    case Qt::Key_Enter: c = NSCarriageReturnCharacter; break;
+    case Qt::Key_Tab: c = NSTabCharacter; break;
+    case Qt::Key_Escape: c = 0x1b; break;
+    default:
+        if (key >= Qt::Key_F1 && key <= Qt::Key_F35) c = unichar(NSF1FunctionKey + (key - Qt::Key_F1));
+        else if (key >= Qt::Key_Space && key < 0x7f) c = QChar(key).toLower().unicode();
+        else return;
+    }
+    // Qt's Ctrl is ⌘ here, its Meta ⌃
+    const bool swapped = !QCoreApplication::testAttribute(Qt::AA_MacDontSwapCtrlAndMeta);
+    const Qt::KeyboardModifiers m = combination.keyboardModifiers();
+    NSEventModifierFlags flags = 0;
+    if (m & Qt::ShiftModifier) flags |= NSEventModifierFlagShift;
+    if (m & Qt::AltModifier) flags |= NSEventModifierFlagOption;
+    if (m & Qt::ControlModifier) flags |= swapped ? NSEventModifierFlagCommand : NSEventModifierFlagControl;
+    if (m & Qt::MetaModifier) flags |= swapped ? NSEventModifierFlagControl : NSEventModifierFlagCommand;
+    item.keyEquivalent = [NSString stringWithCharacters:&c length:1];
+    item.keyEquivalentModifierMask = flags;
+}
+
+bool widgetActions(const QMenu* menu) // AppKit can't show them
+{
+    const QList<QAction*> actions = menu->actions();
+    return std::any_of(actions.begin(), actions.end(), [](QAction* a) { return qobject_cast<QWidgetAction*>(a) || (a->menu() && widgetActions(a->menu())); });
+}
+
+struct NativeMenu {
+    PortalMuxMenuTarget* target;
+    bool shortcuts; // a context menu shows them only as Qt's would
+    std::vector<std::pair<QPointer<QAction>, QPointer<QMenu>>> items; // by tag: the action and its menu
+    std::vector<QPointer<QMenu>> shown;
+};
+
+NSMenu* build(QMenu* menu, NativeMenu& n)
+{
+    emit menu->aboutToShow(); // fills a menu made when it opens
+    n.shown.emplace_back(menu);
+    NSMenu* native = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+    native.autoenablesItems = NO;
+    bool separate = false;
+    for (QAction* a : menu->actions()) {
+        if (!a->isVisible()) continue;
+        if (a->isSeparator()) { // not first, last or twice, as Qt's
+            separate = native.numberOfItems > 0;
+            continue;
+        }
+        if (std::exchange(separate, false)) [native addItem:[NSMenuItem separatorItem]];
+        const QString text = plainText(a->text());
+        NSMenuItem* item = [[[NSMenuItem alloc] initWithTitle:text.toNSString() action:nil keyEquivalent:@""] autorelease];
+        item.enabled = a->isEnabled();
+        if (a->isIconVisibleInMenu()) item.image = menuImage(a->icon());
+        if (a->isCheckable()) item.state = a->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
+        if (menu->toolTipsVisible() && a->toolTip() != text) item.toolTip = a->toolTip().toNSString();
+        if (QMenu* sub = a->menu()) {
+            item.submenu = build(sub, n);
+        } else {
+            item.target = n.target;
+            item.action = @selector(pick:);
+            item.tag = NSInteger(n.items.size());
+            n.items.emplace_back(a, menu);
+            if (n.shortcuts || a->isShortcutVisibleInContextMenu()) setShortcut(item, a->shortcut());
+        }
+        [native addItem:item];
+    }
+    return native;
+}
+
+bool releasing = false; // the release below, kept from the widget
+
+// the menu took the button's release: Qt would send the mouse to where it was pressed until it has one
+void release(QWidget* top)
+{
+    const Qt::MouseButtons held = QGuiApplication::mouseButtons();
+    QWindow* window = top->windowHandle();
+    if (!held || !window) return;
+    const QPointF global = QCursor::pos(), local = window->mapFromGlobal(global);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, local, global, Qt::MouseButton(held.toInt() & -held.toInt()), Qt::NoButton,
+                        QGuiApplication::keyboardModifiers());
+    releasing = true;
+    QCoreApplication::sendEvent(window, &release);
+    releasing = false;
+}
+
+// AppKit's menu with the top left at `at` in `over`; as wide as `over` when it pulls down from it
+QAction* popUpNative(QMenu* menu, QWidget* over, const QPoint& at, bool pullDown)
+{
+    if (menu->isEmpty()) return nullptr;
+    QWidget* top = over->window();
+    auto* view = reinterpret_cast<NSView*>(top->winId());
+    if (!view || widgetActions(menu)) return menu->exec(over->mapToGlobal(at));
+    QPointer<QAction> picked;
+    QPointer<QMenu> owner;
+    @autoreleasepool {
+        NativeMenu n{[[[PortalMuxMenuTarget alloc] init] autorelease], pullDown, {}, {}};
+        n.target.picked = -1;
+        NSMenu* native = build(menu, n);
+        if (pullDown) native.minimumWidth = over->width();
+        const QPoint local = top->mapFromGlobal(over->mapToGlobal(at));
+        [native popUpMenuPositioningItem:nil atLocation:NSMakePoint(local.x(), local.y()) inView:view];
+        const SEL reset = NSSelectorFromString(@"resetMouseButtons");
+        if ([view respondsToSelector:reset]) [view performSelector:reset];
+        release(top);
+        for (const QPointer<QMenu>& m : n.shown)
+            if (m) emit m->aboutToHide();
+        if (n.target.picked >= 0) std::tie(picked, owner) = n.items[size_t(n.target.picked)];
+    }
+    if (picked) picked->activate(QAction::Trigger);
+    if (picked && owner) emit owner->triggered(picked);
+    return picked;
+}
+
+// AppKit's menus where Qt would draw its own: a text field's, and a button's drop-down
+class NativeMenus : public QObject {
+public:
+    using QObject::QObject;
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (releasing && event->type() == QEvent::MouseButtonRelease) return watched->isWidgetType();
+        if (event->type() == QEvent::ContextMenu) return textMenu(qobject_cast<QWidget*>(watched), static_cast<QContextMenuEvent*>(event));
+        if (event->type() == QEvent::MouseButtonPress && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+            return buttonMenu(qobject_cast<QAbstractButton*>(watched), static_cast<QMouseEvent*>(event));
+        return false;
+    }
+
+private:
+    static bool textMenu(QWidget* widget, QContextMenuEvent* event)
+    {
+        if (!widget) return false;
+        QWidget* field = widget;
+        if (auto* area = qobject_cast<QAbstractScrollArea*>(widget->parentWidget()); area && area->viewport() == widget) field = area;
+        if (field->contextMenuPolicy() != Qt::DefaultContextMenu) return false;
+        std::unique_ptr<QMenu> menu;
+        if (auto* line = qobject_cast<QLineEdit*>(field); line && !qobject_cast<QAbstractSpinBox*>(line->parentWidget()))
+            menu.reset(line->createStandardContextMenu());
+        else if (auto* plain = qobject_cast<QPlainTextEdit*>(field))
+            menu.reset(plain->createStandardContextMenu(event->pos()));
+        else if (auto* text = qobject_cast<QTextEdit*>(field))
+            menu.reset(text->createStandardContextMenu(event->pos()));
+        if (!menu) return false;
+        popUpNative(menu.get(), widget, event->pos(), false);
+        return true;
+    }
+
+    static bool buttonMenu(QAbstractButton* button, QMouseEvent* event)
+    {
+        if (!button || !button->isEnabled()) return false;
+        QMenu* menu = nullptr;
+        if (auto* tool = qobject_cast<QToolButton*>(button)) {
+            menu = tool->menu() ? tool->menu() : tool->defaultAction() ? tool->defaultAction()->menu() : nullptr;
+            const int arrow = tool->style()->pixelMetric(QStyle::PM_MenuButtonIndicator, nullptr, tool);
+            if (tool->popupMode() == QToolButton::DelayedPopup ||
+                (tool->popupMode() == QToolButton::MenuButtonPopup && event->position().x() < tool->width() - arrow))
+                return false;
+        } else if (auto* push = qobject_cast<QPushButton*>(button)) {
+            menu = push->menu();
+        }
+        if (!menu) return false;
+        const QPointer<QAbstractButton> alive = button;
+        button->setDown(true);
+        popUpNative(menu, button, QPoint(0, button->height() + 2), true);
+        if (alive) alive->setDown(false);
+        return true;
+    }
+};
+
 } // namespace
 
 namespace look {
+
+QAction* popUp(QMenu* menu, QWidget* over, const QPoint& at) { return popUpNative(menu, over, at, false); }
 
 void applyMac()
 {
     QApplication::setStyle(new MacStyle(QApplication::style()->name()));
     QCoreApplication::installTranslator(new AppMenuText(qApp));
+    qApp->installEventFilter(new NativeMenus(qApp));
     // bundled Breeze, as on the other systems
     QIcon::setThemeSearchPaths({QStringLiteral(":/icons")});
     auto follow = [] {

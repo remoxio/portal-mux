@@ -288,6 +288,8 @@ namespace look {
 
 #ifdef Q_OS_MACOS
 void applyMac(); // Look_mac.mm
+#else
+QAction* popUp(QMenu* menu, QWidget* over, const QPoint& at) { return menu->exec(over->mapToGlobal(at)); }
 #endif
 
 QColor usageColor(double share, const QColor& normal)

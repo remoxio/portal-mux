@@ -15,12 +15,14 @@ namespace {
 // SVG recoloured at paint time, from the painted widget's palette
 class TintedSvgEngine : public QIconEngine {
 public:
-    TintedSvgEngine(QByteArray svg, QColor color, QPalette::ColorRole role = QPalette::WindowText)
-        : svg_(std::move(svg)), color_(color), role_(role)
+    TintedSvgEngine(QByteArray svg, QColor color, QPalette::ColorRole role, QString name)
+        : svg_(std::move(svg)), color_(color), role_(role), name_(std::move(name))
     {
     }
 
-    QIconEngine* clone() const override { return new TintedSvgEngine(svg_, color_, role_); }
+    QIconEngine* clone() const override { return new TintedSvgEngine(svg_, color_, role_, name_); }
+
+    QString iconName() override { return name_; } // e.g. "lucide:copy": macOS menus draw the system's symbol for it
 
     void paint(QPainter* painter, const QRect& rect, QIcon::Mode mode, QIcon::State) override
     {
@@ -67,13 +69,15 @@ private:
     QByteArray svg_;
     QColor color_;
     QPalette::ColorRole role_;
+    QString name_;
 };
 
 QIcon tinted(const QString& path, QColor color, QPalette::ColorRole role = QPalette::WindowText)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {};
-    return QIcon(new TintedSvgEngine(file.readAll(), color, role));
+    const QString name = path.section(QLatin1Char('/'), -2, -2) + QLatin1Char(':') + path.section(QLatin1Char('/'), -1).chopped(4);
+    return QIcon(new TintedSvgEngine(file.readAll(), color, role, name));
 }
 
 } // namespace

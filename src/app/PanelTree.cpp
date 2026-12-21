@@ -1,6 +1,7 @@
 #include "app/PanelTree.h"
 
 #include "app/Icons.h"
+#include "app/Look.h"
 
 #include <QAction>
 #include <QApplication>
@@ -119,7 +120,7 @@ void rowMenus(QTreeWidget* tree, std::function<bool()> onGuest, QList<QAction*> 
     QObject::connect(tree, &QWidget::customContextMenuRequested, tree, [=](const QPoint& at) {
         QMenu menu;
         menu.addActions(!tree->itemAt(at) ? empty : onGuest() ? guest : host); // the right-press made the row current
-        menu.exec(tree->viewport()->mapToGlobal(at));
+        look::popUp(&menu, tree->viewport(), at);
     });
 }
 

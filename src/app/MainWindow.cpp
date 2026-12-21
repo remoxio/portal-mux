@@ -401,7 +401,7 @@ static void capsules(QToolBar* bar, const QMargins& margins, QActionGroup* style
     QObject::connect(bar, &QWidget::customContextMenuRequested, bar, [bar, styles](const QPoint& at) {
         QMenu menu;
         menu.addActions(styles->actions());
-        menu.exec(bar->mapToGlobal(at));
+        look::popUp(&menu, bar, at);
     });
 #endif
 }
@@ -674,7 +674,7 @@ MainWindow::MainWindow(QWidget* parent)
     sessionBar_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(sessionBar_, &QWidget::customContextMenuRequested, this, [this](const QPoint& at) {
         std::unique_ptr<QMenu> menu(createPopupMenu());
-        menu->exec(sessionBar_->mapToGlobal(at));
+        look::popUp(menu.get(), sessionBar_, at);
     });
     capsules(sessionBar_, {8, 0, 8, 6}, toolBarStyle_); // under the tabs' track
     status_ = new QStatusBar;
@@ -764,7 +764,7 @@ MainWindow::MainWindow(QWidget* parent)
             menu.addSeparator();
             menu.addAction(icons::lucide("settings"), tr("&Group Settings…"), this, [this, group = item->text(0)] { editGroup(group); });
         }
-        menu.exec(tree_->viewport()->mapToGlobal(at));
+        look::popUp(&menu, tree_->viewport(), at);
     });
     active_ = new QTreeWidget;
     active_->setHeaderHidden(true);
@@ -897,7 +897,7 @@ MainWindow::MainWindow(QWidget* parent)
         menu.addAction(icons::lucide("x"), tr("&Close"), this, [this, page] {
             if (page) closeTab(tabs_->indexOf(page));
         });
-        menu.exec(tabs_->tabBar()->mapToGlobal(pos));
+        look::popUp(&menu, tabs_->tabBar(), pos);
     });
     splitter->setStretchFactor(1, 1);
     splitter->setCollapsible(0, false);
@@ -1015,7 +1015,7 @@ MainWindow::MainWindow(QWidget* parent)
         } else {
             return;
         }
-        menu.exec(active_->viewport()->mapToGlobal(at));
+        look::popUp(&menu, active_->viewport(), at);
     });
     connect(tabs_, &SessionTabs::tabCloseRequested, this, &MainWindow::closeTab);
     connect(tabs_->tabBar(), &QTabBar::tabMoved, this, &MainWindow::updateActiveList);
