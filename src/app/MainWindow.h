@@ -165,14 +165,14 @@ private:
     QString configDir_;
     ConnectionStore store_;
     std::vector<rdc::Connection> sshConfig_;
-    Reachability* reachability_;
+    Reachability* reachability_ = nullptr;
     std::map<QString, bool> online_; // by connection id
 
     ProxmoxView* proxmox_ = nullptr;
     VmView* kvm_ = nullptr; // with libvirt
     HyperVView* hyperv_ = nullptr;
     AzureView* azure_ = nullptr;
-    QSettings* settings_;
+    QSettings* settings_ = nullptr;
     bool blurPending_ = false;
     Gamepads* gamepads_ = nullptr;
     QSplitter* splitter_ = nullptr;
@@ -183,12 +183,12 @@ private:
     SidebarMode sidebarMode_ = SidebarMode::Docked;
     int panelWidth_ = 300;
     QTreeWidget* tree_ = nullptr;
-    QLineEdit* filter_;
-    QTreeWidget* active_;
+    QLineEdit* filter_ = nullptr;
+    QTreeWidget* active_ = nullptr;
     QAction *sessionUp_, *sessionDown_, *sessionSort_;
     Folding *treeFolding_, *sessionsFolding_;
     bool keepActiveList_ = false; // a press in it switched the tab: rebuilt, it couldn't start a drag
-    SessionTabs* tabs_;
+    SessionTabs* tabs_ = nullptr;
     QAction *editAction_, *duplicateAction_, *deleteAction_, *connectAction_, *sftpAction_, *newGroupAction_;
     QAction *moveUpAction_, *moveDownAction_, *moveToAction_;
     QAction *fullScreenAction_, *screenshotAction_, *viewOnlyAction_, *clipboardAction_, *localCursorAction_,
@@ -197,7 +197,7 @@ private:
     QAction *toolBarAction_, *sidebarAction_, *statusBarAction_, *tabBarAction_;
     QActionGroup* toolBarStyle_ = nullptr; // macOS: Icon Only, Icon and Text, Text Only
     QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *pagesAction_, *copyKeyAction_, *typeAllAction_;
-    QMenu* splitMenu_;
+    QMenu* splitMenu_ = nullptr;
     QList<QAction*> viewToggles_; // View menu: Show KVM Manager, Show Proxmox
     struct SidebarView {
         QString key, title;
@@ -210,13 +210,13 @@ private:
     void fillSessionsMenu(); // every session: a tab or a detached window
     std::vector<int> viewOrder() const;     // as the user put them (sidebar/viewOrder)
     void applyViewOrder();
-    QToolBar* sessionBar_;
+    QToolBar* sessionBar_ = nullptr;
     QList<QAction*> separators_; // shared by the session toolbars
     int sessionBarTextWidth_ = 0;
-    QStatusBar* status_;
+    QStatusBar* status_ = nullptr;
     QLabel *protocolCell_, *addressCell_, *sizeCell_, *scaleCell_, *fpsCell_, *modeCell_, *numCell_;
     QTimer lockPoll_;
-    QToolBar* fullScreenBar_;
+    QToolBar* fullScreenBar_ = nullptr;
     QTimer fullScreenPoll_;
     QTimer fullScreenHold_;
 };
