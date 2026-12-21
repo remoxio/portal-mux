@@ -1,4 +1,3 @@
-#include "app/Icons.h"
 #include "app/Look.h"
 
 #include <QAbstractSpinBox>
@@ -643,15 +642,13 @@ NSImage* menuImage(const QIcon& icon)
     const QString name = icon.name();
     if (const char* symbol = symbolFor(name))
         if (NSImage* image = [NSImage imageWithSystemSymbolName:@(symbol) accessibilityDescription:nil]) return image;
-    QIcon shown = icon;
-    const bool lucide = name.startsWith(QLatin1String("lucide:"));
-    if (lucide) shown = icons::lucide(name.mid(7).toLatin1().constData(), Qt::black); // a template: AppKit colours it
-    else if (!name.isEmpty()) return nil; // the icon theme's, with no symbol: none rather than a foreign one
-    CGImageRef cg = shown.pixmap(QSize(16, 16), 2.0).toImage().toCGImage();
+    const bool own = name.contains(QLatin1Char(':')); // ours (lucide:, brands:): a template, AppKit colours it
+    if (!own && !name.isEmpty()) return nil; // the icon theme's, with no symbol: none rather than a foreign one
+    CGImageRef cg = icon.pixmap(QSize(16, 16), 2.0).toImage().toCGImage();
     if (!cg) return nil;
     NSImage* image = [[[NSImage alloc] initWithCGImage:cg size:NSMakeSize(16, 16)] autorelease];
     CGImageRelease(cg);
-    [image setTemplate:lucide]; // "template" is C++'s
+    [image setTemplate:own]; // "template" is C++'s
     return image;
 }
 
@@ -723,7 +720,7 @@ NSMenu* build(QMenu* menu, NativeMenu& n)
         const QString text = plainText(a->text());
         NSMenuItem* item = [[[NSMenuItem alloc] initWithTitle:text.toNSString() action:nil keyEquivalent:@""] autorelease];
         item.enabled = a->isEnabled();
-        if (a->isIconVisibleInMenu()) item.image = menuImage(a->icon());
+        if (a->isIconVisibleInMenu() && !a->isCheckable()) item.image = menuImage(a->icon()); // a toggle has its checkmark only, as AppKit's
         if (a->isCheckable()) item.state = a->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
         if (menu->toolTipsVisible() && a->toolTip() != text) item.toolTip = a->toolTip().toNSString();
         if (QMenu* sub = a->menu()) {
@@ -792,18 +789,68 @@ public:
     bool eventFilter(QObject* watched, QEvent* event) override
     {
         if (releasing && event->type() == QEvent::MouseButtonRelease) return watched->isWidgetType();
-        if (event->type() == QEvent::ContextMenu) return textMenu(qobject_cast<QWidget*>(watched), static_cast<QContextMenuEvent*>(event));
+        if (event->type() == QEvent::ContextMenu) {
+            auto* widget = qobject_cast<QWidget*>(watched);
+            auto* menuEvent = static_cast<QContextMenuEvent*>(event);
+            return widget && (actionsMenu(widget, menuEvent) || spinMenu(widget, menuEvent) || textMenu(widget, menuEvent));
+        }
         if (event->type() == QEvent::MouseButtonPress && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
             return buttonMenu(qobject_cast<QAbstractButton*>(watched), static_cast<QMouseEvent*>(event));
         return false;
     }
 
 private:
+    static QWidget* owner(QWidget* widget) // a scroll area's for its viewport, which passes the event on
+    {
+        auto* area = qobject_cast<QAbstractScrollArea*>(widget->parentWidget());
+        return area && area->viewport() == widget ? area : widget;
+    }
+
+    static bool actionsMenu(QWidget* widget, QContextMenuEvent* event) // Qt::ActionsContextMenu
+    {
+        QWidget* field = owner(widget);
+        if (field->contextMenuPolicy() != Qt::ActionsContextMenu || field->actions().isEmpty()) return false;
+        QMenu menu(field);
+        menu.addActions(field->actions());
+        popUpNative(&menu, widget, event->pos(), false);
+        return true;
+    }
+
+    struct Spin : QAbstractSpinBox { // its protected parts
+        using QAbstractSpinBox::lineEdit;
+        using QAbstractSpinBox::stepEnabled;
+    };
+
+    static bool spinMenu(QWidget* widget, QContextMenuEvent* event) // Qt's own: the field's, Select All of the value, Step Up/Down
+    {
+        auto* spin = qobject_cast<QAbstractSpinBox*>(widget);
+        if (!spin && qobject_cast<QLineEdit*>(widget)) spin = qobject_cast<QAbstractSpinBox*>(widget->parentWidget());
+        if (!spin || spin->contextMenuPolicy() != Qt::DefaultContextMenu) return false;
+        QLineEdit* line = (spin->*&Spin::lineEdit)();
+        if (!line) return false;
+        std::unique_ptr<QMenu> menu(line->createStandardContextMenu());
+        const QPointer<QAbstractSpinBox> alive = spin;
+        auto tr = [](const char* text) { return QCoreApplication::translate("QAbstractSpinBox", text); };
+        for (QAction* action : menu->actions())
+            if (action->objectName() == QLatin1String("select-all")) {
+                auto* all = new QAction(tr("&Select All"), menu.get());
+                QObject::connect(all, &QAction::triggered, spin, [alive] { if (alive) alive->selectAll(); });
+                menu->insertAction(action, all);
+                menu->removeAction(action);
+            }
+        menu->addSeparator();
+        const QAbstractSpinBox::StepEnabled steps = (spin->*&Spin::stepEnabled)();
+        QObject::connect(menu->addAction(tr("Step &Up")), &QAction::triggered, spin, [alive] { if (alive) alive->stepBy(1); });
+        menu->actions().last()->setEnabled(steps & QAbstractSpinBox::StepUpEnabled);
+        QObject::connect(menu->addAction(tr("Step &Down")), &QAction::triggered, spin, [alive] { if (alive) alive->stepBy(-1); });
+        menu->actions().last()->setEnabled(steps & QAbstractSpinBox::StepDownEnabled);
+        popUpNative(menu.get(), widget, event->pos(), false);
+        return true;
+    }
+
     static bool textMenu(QWidget* widget, QContextMenuEvent* event)
     {
-        if (!widget) return false;
-        QWidget* field = widget;
-        if (auto* area = qobject_cast<QAbstractScrollArea*>(widget->parentWidget()); area && area->viewport() == widget) field = area;
+        QWidget* field = owner(widget);
         if (field->contextMenuPolicy() != Qt::DefaultContextMenu) return false;
         std::unique_ptr<QMenu> menu;
         if (auto* line = qobject_cast<QLineEdit*>(field); line && !qobject_cast<QAbstractSpinBox*>(line->parentWidget()))
