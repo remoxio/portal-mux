@@ -6,7 +6,6 @@
 #include <QApplication>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMouseEvent>
 #include <QPainter>
 #include <QTreeView>
 
@@ -48,14 +47,13 @@ void TreeDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const 
     }
     if (view && index.model()->hasChildren(index))
         icons::lucide(view->isExpanded(index) ? "chevron-down" : "chevron-right", dim).paint(p, chevron);
-    int left = chevron.right() + 3, right = dotsRect(opt.rect).left() - 6;
+    int left = chevron.right() + 3, right = opt.rect.right() - 6;
     if (!data.isValid()) { // a hint
         p->setPen(selected ? text : index.data(ColorRole).value<QColor>());
         p->drawText(QRect(left, opt.rect.top(), right - left, opt.rect.height()), Qt::AlignLeft | Qt::AlignVCenter,
                     opt.fontMetrics.elidedText(opt.text, Qt::ElideRight, right - left));
         return p->restore();
     }
-    if (selected) icons::lucide("ellipsis", text).paint(p, dotsRect(opt.rect));
     const bool muted = row.dim && !selected;
     icons::lucide(row.icon, muted ? dim : text).paint(p, QRect(left, cy - 8, 16, 16));
     left += 22;
@@ -83,21 +81,6 @@ void TreeDelegate::paint(QPainter* p, const QStyleOptionViewItem& option, const 
     p->drawText(QRect(left, opt.rect.top(), std::max(0, right - left), opt.rect.height()), Qt::AlignLeft | Qt::AlignVCenter,
                 metrics.elidedText(row.name, Qt::ElideRight, std::max(0, right - left)));
     p->restore();
-}
-
-bool TreeDelegate::editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index)
-{
-    auto* view = qobject_cast<QTreeView*>(parent());
-    const QEvent::Type type = event->type();
-    const QRect dots = dotsRect(body(option.rect, index));
-    if (view && index.data(RowRole).isValid() && view->selectionModel()->isSelected(index) &&
-        (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease || type == QEvent::MouseButtonDblClick) &&
-        dots.adjusted(-4, -5, 4, 5).contains(static_cast<QMouseEvent*>(event)->position().toPoint())) {
-        if (type == QEvent::MouseButtonRelease && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
-            emit view->customContextMenuRequested(dots.bottomLeft()); // as a right-click on the row
-        return true;
-    }
-    return PanelDelegate::editorEvent(event, model, option, index);
 }
 
 QRect TreeDelegate::chevronRect(const QRect& row, const QModelIndex& index) const
