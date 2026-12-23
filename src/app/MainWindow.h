@@ -4,6 +4,7 @@
 #include "core/Types.h"
 
 #include <QFont>
+#include <QJsonValue>
 #include <QMainWindow>
 #include <QTimer>
 
@@ -199,6 +200,7 @@ private:
     QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *pagesAction_, *copyKeyAction_, *typeAllAction_;
     QMenu* splitMenu_ = nullptr;
     QAction* paletteAction_ = nullptr;
+    std::multimap<std::string, QJsonValue> pendingLayouts_; // a workspace's terminal splits, by connection id, until its tab opens
     QList<QAction*> viewToggles_; // View menu: Show KVM Manager, Show Proxmox
     struct SidebarView {
         QString key, title;
@@ -210,6 +212,9 @@ private:
     QMenu *sessionsMenu_, *toolsMenu_;
     void fillSessionsMenu(); // every session: a tab or a detached window
     void showPalette();
+    void saveWorkspace();
+    void openWorkspace(const QString& name);
+    void splitLike(QWidget* pane, const QJsonValue& layout); // splits pane as a saved workspace had it
     std::vector<int> viewOrder() const;     // as the user put them (sidebar/viewOrder)
     void applyViewOrder();
     QToolBar* sessionBar_ = nullptr;

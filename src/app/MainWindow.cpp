@@ -2493,6 +2493,10 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
         }
         terminal->setFocus();
         updateSessionActions();
+        if (auto pending = pendingLayouts_.find(c.id); !inSplit && !replace && pending != pendingLayouts_.end()) {
+            QTimer::singleShot(0, terminal, [this, terminal, layout = pending->second] { splitLike(terminal, layout); });
+            pendingLayouts_.erase(pending);
+        }
         return;
     }
     QScrollArea* scroll = createDisplay(c);
@@ -3478,12 +3482,97 @@ void MainWindow::applyViewOrder()
     }
 }
 
+// a split tab's panes: 1 for a pane, {"o": "h" or "v", "c": [...], "s": [sizes]} for a splitter
+static QJsonValue layoutOf(QWidget* w)
+{
+    auto* splitter = qobject_cast<QSplitter*>(w);
+    if (!splitter) return 1;
+    QJsonArray children, sizes;
+    for (int i = 0; i < splitter->count(); ++i) children << layoutOf(splitter->widget(i));
+    for (int size : splitter->sizes()) sizes << size;
+    return QJsonObject{{"o", splitter->orientation() == Qt::Horizontal ? "h" : "v"}, {"c", children}, {"s", sizes}};
+}
+
+void MainWindow::splitLike(QWidget* pane, const QJsonValue& layout)
+{
+    const QJsonArray children = layout["c"].toArray();
+    if (children.size() < 2) return;
+    const Qt::Orientation o = layout["o"].toString() == QLatin1String("v") ? Qt::Vertical : Qt::Horizontal;
+    std::vector<QPointer<QWidget>> panes{pane};
+    for (qsizetype i = 1; i < children.size(); ++i) { // the siblings first: a nested split would take the place
+        auto* terminal = qobject_cast<TerminalView*>(panes.back().data());
+        if (!terminal) return;
+        emit terminal->splitRequested(o);
+        auto* splitter = qobject_cast<QSplitter*>(terminal->parentWidget());
+        if (!splitter || splitter->indexOf(terminal) + 1 >= splitter->count()) return;
+        panes.push_back(splitter->widget(splitter->indexOf(terminal) + 1));
+    }
+    QPointer<QSplitter> splitter = qobject_cast<QSplitter*>(panes[1]->parentWidget());
+    for (qsizetype i = 0; i < children.size(); ++i)
+        if (panes[size_t(i)]) splitLike(panes[size_t(i)], children[i]);
+    QList<int> sizes;
+    for (const QJsonValue& s : layout["s"].toArray()) sizes << s.toInt();
+    if (splitter && sizes.size() == splitter->count()) splitter->setSizes(sizes);
+}
+
+static QJsonArray workspaces(QSettings* settings)
+{
+    return QJsonDocument::fromJson(settings->value(QStringLiteral("workspaces/list")).toByteArray()).array();
+}
+
+void MainWindow::saveWorkspace()
+{
+    QJsonArray tabs; // saved connections only, as the tabs reopened at start
+    auto note = [&tabs](QWidget* page) {
+        const QString id = page ? page->property("connectionId").toString() : QString();
+        if (id.isEmpty()) return;
+        QJsonObject tab{{"id", id}};
+        if (auto* split = qobject_cast<SplitView*>(page); split && split->count() > 1)
+            tab["layout"] = layoutOf(split->findChild<QSplitter*>(Qt::FindDirectChildrenOnly));
+        tabs << tab;
+    };
+    for (int i = 0; i < tabs_->count(); ++i) note(tabs_->widget(i));
+    for (QMainWindow* window : findChildren<QMainWindow*>(Qt::FindDirectChildrenOnly))
+        if (auto* detached = dynamic_cast<DetachedWindow*>(window)) note(detached->page());
+    if (tabs.isEmpty()) {
+        QMessageBox::information(this, tr("Save Workspace"), tr("No saved connection is open. A workspace keeps the tabs of saved connections."));
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Save Workspace"), tr("Name of the workspace (%n tab(s)):", nullptr, int(tabs.size())),
+                                               QLineEdit::Normal, {}, &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    QJsonArray list = workspaces(settings_);
+    for (qsizetype i = 0; i < list.size(); ++i)
+        if (list.at(i)["name"].toString() == name) {
+            if (QMessageBox::question(this, tr("Save Workspace"), tr("Replace the workspace \"%1\"?").arg(name)) != QMessageBox::Yes) return;
+            list.removeAt(i);
+            break;
+        }
+    list << QJsonObject{{"name", name}, {"tabs", tabs}};
+    settings_->setValue(QStringLiteral("workspaces/list"), QJsonDocument(list).toJson(QJsonDocument::Compact));
+    status_->showMessage(tr("Workspace \"%1\" saved").arg(name), 4000);
+}
+
+void MainWindow::openWorkspace(const QString& name)
+{
+    for (const QJsonValue& w : workspaces(settings_)) {
+        if (w["name"].toString() != name) continue;
+        for (const QJsonValue& tab : w["tabs"].toArray()) {
+            const std::string id = tab["id"].toString().toStdString();
+            if (!findConnection(id)) continue; // deleted since
+            if (tab["layout"].isObject()) pendingLayouts_.emplace(id, tab["layout"]);
+            connectTo(id);
+        }
+    }
+}
+
 void MainWindow::showPalette()
 {
     std::vector<palette::Entry> entries;
     fillSessionsMenu();
     for (QAction* a : sessionsMenu_->actions())
-        if (a->isEnabled()) entries.push_back({a->icon(), a->text(), tr("Tab"), [a = QPointer<QAction>(a)] { if (a) a->trigger(); }});
+        if (a->isCheckable() && a->isEnabled()) entries.push_back({a->icon(), a->text(), tr("Tab"), [a = QPointer<QAction>(a)] { if (a) a->trigger(); }});
     const QStringList order = settings_->value(QStringLiteral("connections/recent")).toStringList(); // recent ones first
     std::vector<const Connection*> connections;
     for (const Connection& c : store_.all()) connections.push_back(&c);
@@ -3513,7 +3602,9 @@ void MainWindow::showPalette()
         }
     };
     for (QAction* top : menuBar()->actions())
-        if (top->menu() && top->menu() != sessionsMenu_) walk(top->menu(), QString(top->text()).remove(QLatin1Char('&')));
+        if (QMenu* menu = top->menu(); menu && menu != sessionsMenu_) walk(menu, QString(top->text()).remove(QLatin1Char('&')));
+    for (QAction* a : sessionsMenu_->actions())
+        if (a->menu()) walk(a->menu(), QString(sessionsMenu_->title()).remove(QLatin1Char('&')) + QStringLiteral(" › ") + QString(a->text()).remove(QLatin1Char('&')));
     palette::show(QApplication::activeWindow() ? QApplication::activeWindow() : this, std::move(entries));
 }
 
@@ -3546,6 +3637,25 @@ void MainWindow::fillSessionsMenu()
                 });
         }
     if (sessionsMenu_->isEmpty()) sessionsMenu_->addAction(tr("No tabs"))->setEnabled(false);
+    sessionsMenu_->addSeparator();
+    QMenu* spaces = sessionsMenu_->addMenu(icons::lucide("layout-template"), tr("&Workspaces"));
+    spaces->addAction(icons::lucide("save"), tr("&Save Tabs as Workspace…"), this, &MainWindow::saveWorkspace);
+    const QJsonArray list = workspaces(settings_);
+    if (!list.isEmpty()) spaces->addSeparator();
+    for (const QJsonValue& w : list) {
+        const QString name = w["name"].toString();
+        spaces->addAction(tr("Open %1").arg(name), this, [this, name] { openWorkspace(name); })
+            ->setToolTip(tr("%n tab(s)", nullptr, int(w["tabs"].toArray().size())));
+    }
+    if (list.isEmpty()) return;
+    QMenu* remove = spaces->addMenu(icons::lucide("trash"), tr("&Delete"));
+    for (const QJsonValue& w : list)
+        remove->addAction(w["name"].toString(), this, [this, name = w["name"].toString()] {
+            QJsonArray kept;
+            for (const QJsonValue& v : workspaces(settings_))
+                if (v["name"].toString() != name) kept << v;
+            settings_->setValue(QStringLiteral("workspaces/list"), QJsonDocument(kept).toJson(QJsonDocument::Compact));
+        });
 }
 
 void MainWindow::showView(QWidget* page, bool on)
