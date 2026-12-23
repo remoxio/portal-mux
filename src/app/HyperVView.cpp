@@ -1,4 +1,5 @@
 #include "app/HyperVView.h"
+#include "app/TreeRows.h"
 #include "app/Prompts.h"
 
 #include "app/Icons.h"
@@ -15,10 +16,12 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -85,34 +88,9 @@ const char* stateGlyph(State s)
 
 bool active(State s) { return s != State::Off && s != State::Saved && s != State::Other; }
 
-constexpr int HostRole = Qt::UserRole + 1; // the SSH server's id; Qt::UserRole: the VM's id, empty on other rows
-
-// a VM row as a GuestRow; host rows are panel headers
-class HyperVDelegate : public PanelDelegate {
-public:
-    HyperVDelegate(std::function<const HyperVHost*(const QString&)> host, QObject* parent) : PanelDelegate(parent), host_(std::move(host)) {}
-
-protected:
-    std::optional<GuestRow> row(const QModelIndex& index) const override
-    {
-        const std::string id = index.data(Qt::UserRole).toString().toStdString();
-        const HyperVHost* host = host_(index.data(HostRole).toString());
-        if (id.empty() || !host) return std::nullopt;
-        const auto vm = std::find_if(host->vms().begin(), host->vms().end(), [&](const Vm& v) { return v.id == id; });
-        if (vm == host->vms().end()) return std::nullopt;
-        GuestRow row;
-        row.active = active(vm->state);
-        row.glyph = stateGlyph(vm->state);
-        row.glyphColor = stateColor(vm->state, QApplication::palette());
-        row.name = QString::fromStdString(vm->name);
-        row.detail = HyperVView::stateText(vm->state) + (vm->ip.empty() ? QString() : QStringLiteral(" · ") + QString::fromStdString(vm->ip));
-        if (const std::deque<float>* cpu = host->cpu(vm->id)) row.cpu.assign(cpu->begin(), cpu->end());
-        return row;
-    }
-
-private:
-    std::function<const HyperVHost*(const QString&)> host_;
-};
+constexpr int HostRole = Qt::UserRole + 3; // the SSH server's id; Qt::UserRole: the VM's id, empty on other rows
+constexpr int RowRole = TreeDelegate::RowRole, ColorRole = TreeDelegate::ColorRole;
+const QColor green(0x27, 0xae, 0x60), red(0xda, 0x44, 0x53);
 
 } // namespace
 
@@ -122,18 +100,21 @@ HyperVView::HyperVView(QSettings* settings, QString configDir, QWidget* parent)
     tree_ = new QTreeWidget;
     tree_->setHeaderHidden(true);
     tree_->setFrameShape(QFrame::NoFrame);
-    setUpPanels(tree_, new HyperVDelegate([this](const QString& id) -> const HyperVHost* {
-        const auto it = hosts_.find(id);
-        return it == hosts_.end() ? nullptr : it->second;
-    }, tree_));
+    setUpPanels(tree_, new TreeDelegate(tree_));
     folding_ = new Folding(tree_, settings_, QStringLiteral("folded/hyperv"), HostRole);
     note_ = new QLabel(tr("Add a Hyper-V host with +: a server of Settings → SSH Servers, with an administrator's account."));
     note_->setWordWrap(true);
     note_->setContentsMargins(10, 6, 10, 6);
     note_->hide();
+    search_ = filterBox([this] { rebuild(); });
+    search_->setToolTip(tr("Shows the VMs whose name contains it, and all of a host whose name does"));
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    auto* searchRow = new QVBoxLayout;
+    searchRow->setContentsMargins(8, 0, 6, 6);
+    searchRow->addWidget(search_);
+    layout->addLayout(searchRow);
     layout->addWidget(note_);
     layout->addWidget(tree_, 1);
 
@@ -148,6 +129,7 @@ HyperVView::HyperVView(QSettings* settings, QString configDir, QWidget* parent)
     addHost_->setToolTip(tr("A Hyper-V host from Settings → SSH Servers"));
     removeHost_ = make("trash", tr("Re&move Host"), [this] { removeHost(selectedHost()); });
     hideStopped_ = hideStoppedAction(this, settings_, QStringLiteral("hideStopped/hyperv"), [this] { rebuild(); });
+    filter_ = menuAction("funnel", tr("Filter"), {hideStopped_}, this);
     auto separator = [this] {
         auto* s = new QAction(this);
         s->setSeparator(true);
@@ -189,7 +171,7 @@ HyperVView::HyperVView(QSettings* settings, QString configDir, QWidget* parent)
     for (const QString& id : std::as_const(ids_)) connectHost(id);
 }
 
-QList<QAction*> HyperVView::titleActions() const { return {addHost_, hideStopped_}; }
+QList<QAction*> HyperVView::titleActions() const { return {addHost_, filter_}; }
 
 HyperVView::Actions HyperVView::makeActions(QObject* owner, const Target& target)
 {
@@ -261,12 +243,7 @@ VmConsole* HyperVView::console(const QString& hostId, const std::string& vmId, s
         if (id == hostId) console->startFailed();
     });
     const Actions a = makeActions(console, [this, hostId, vmId] { return find(hostId, vmId); });
-    auto line = [console] { // the row menu's groups
-        auto* s = new QAction(console);
-        s->setSeparator(true);
-        return s;
-    };
-    console->addActions({a.start, a.pause, line(), a.shutdown, a.reboot, a.save, line(), a.turnOff, a.reset});
+    console->addAction(menuAction("power", tr("Power"), {a.start, a.pause, nullptr, a.shutdown, a.reboot, a.save, nullptr, a.turnOff, a.reset}, console));
     auto update = [this, a, hostId, vmId] {
         const auto [host, vm] = find(hostId, vmId);
         updateActions(a, host, vm);
@@ -300,7 +277,6 @@ void HyperVView::connectHost(const QString& id)
         auto* host = new HyperVHost(server, password, (configDir_ + QStringLiteral("/known_hosts")).toStdString(), this, this);
         hosts_[server.id] = host;
         connect(host, &HyperVHost::changed, this, [this, host] { hostChanged(host); });
-        connect(host, &HyperVHost::statsChanged, tree_->viewport(), qOverload<>(&QWidget::update));
         connect(host, &HyperVHost::failed, this, [this, host](const QString& text) {
             emit hostFailed(host->server().id);
             QMessageBox::warning(this, tr("Hyper-V"), tr("%1: %2").arg(host->server().name, text));
@@ -417,41 +393,35 @@ void HyperVView::rebuild()
     const std::string keep = current ? current->id : std::string();
     const HyperVHost* keepHost = selectedHost();
     tree_->clear();
+    const QString find = search_->text().trimmed();
+    auto hit = [&find](const QString& text) { return !find.isEmpty() && text.contains(find, Qt::CaseInsensitive); };
+    const bool hide = hideStopped_->isChecked();
+    filter_->setIcon(hide ? icons::lucide("funnel", QPalette::Highlight) : icons::lucide("funnel")); // tinted while VMs are hidden
+    filter_->setToolTip(hide ? tr("Filter: the stopped VMs are hidden") : tr("Filter"));
+    const QColor grey = palette().color(QPalette::Disabled, QPalette::Text);
     for (const QString& id : std::as_const(ids_)) {
         const auto found = hosts_.find(id);
         if (found == hosts_.end()) continue;
         const HyperVHost* host = found->second;
-        const bool hide = hideStopped_->isChecked();
-        QString state, hint;
+        QString hint;
         switch (host->status()) {
-        case Status::Connecting: state = tr("connecting…"); break;
+        case Status::Connecting: hint = tr("Connecting…"); break;
         case Status::Connected:
             if (host->vms().empty()) hint = tr("No virtual machines");
-            else if (hide && std::none_of(host->vms().begin(), host->vms().end(), [](const Vm& vm) { return active(vm.state); }))
+            else if (hide && find.isEmpty() && std::none_of(host->vms().begin(), host->vms().end(), [](const Vm& vm) { return active(vm.state); }))
                 hint = tr("No running virtual machines");
             break;
-        case Status::Unreachable:
-            state = tr("not reachable");
-            hint = tr("Trying again every 5 seconds");
-            break;
-        case Status::LoginFailed:
-            state = tr("login failed");
-            hint = tr("Double-click to connect again");
-            break;
-        case Status::NoModule:
-            state = tr("no PowerShell module");
-            hint = tr("Double-click to install it");
-            break;
-        case Status::Refused:
-            state = tr("error");
-            hint = host->lastError().section(QLatin1Char('\n'), 0, 0);
-            break;
+        case Status::Unreachable: hint = tr("Not reachable · Trying again every 5 seconds"); break;
+        case Status::LoginFailed: hint = tr("Login failed · Double-click to connect again"); break;
+        case Status::NoModule: hint = tr("No PowerShell module · Double-click to install it"); break;
+        case Status::Refused: hint = tr("Error: %1").arg(host->lastError().section(QLatin1Char('\n'), 0, 0)); break;
         }
         const bool bad = host->status() != Status::Connecting && host->status() != Status::Connected;
-        auto* parent = new QTreeWidgetItem(tree_, {host->server().name});
-        parent->setIcon(0, icons::lucide("server"));
-        parent->setData(0, PanelDelegate::HeaderRole, state);
-        parent->setData(0, PanelDelegate::HeaderColorRole, bad ? QColor(0xda, 0x44, 0x53) : palette().color(QPalette::Disabled, QPalette::Text));
+        const QString name = host->server().name;
+        auto* parent = new QTreeWidgetItem(tree_, {name}); // drawn by TreeDelegate; the text for type-ahead
+        TreeRow header{TreeRow::Header, "server", name};
+        header.mark = bad ? red : host->status() == Status::Connected ? green : grey;
+        parent->setData(0, RowRole, QVariant::fromValue(header));
         parent->setData(0, HostRole, id);
         const QString tip = host->server().address() + (host->lastError().isEmpty() ? QString() : QLatin1Char('\n') + host->lastError());
         parent->setToolTip(0, tip);
@@ -459,23 +429,39 @@ void HyperVView::rebuild()
         if (!hint.isEmpty()) {
             auto* item = new QTreeWidgetItem(parent, {hint});
             item->setData(0, HostRole, id);
+            item->setData(0, ColorRole, bad ? red : grey);
             item->setToolTip(0, tip);
         }
+        const bool hostHit = hit(name);
         for (const Vm& vm : host->vms()) {
+            const QString vmName = QString::fromStdString(vm.name);
             if (hide && !active(vm.state)) continue;
-            auto* item = new QTreeWidgetItem(parent, {QString::fromStdString(vm.name)}); // drawn by the delegate; the text for type-ahead
+            if (!find.isEmpty() && !hostHit && !hit(vmName)) continue;
+            auto* item = new QTreeWidgetItem(parent, {vmName});
             item->setData(0, Qt::UserRole, QString::fromStdString(vm.id));
             item->setData(0, HostRole, id);
-            QStringList tip{QString::fromStdString(vm.name), stateText(vm.state)};
+            TreeRow row{TreeRow::Item, "monitor", vmName, {}, !active(vm.state)};
+            row.state = vm.state == State::Off ? "square" : stateGlyph(vm.state);
+            row.mark = stateColor(vm.state, palette());
+            item->setData(0, RowRole, QVariant::fromValue(row));
+            QStringList vmTip{vmName, stateText(vm.state)};
             if (active(vm.state)) {
-                tip << tr("Memory: %1").arg(QLocale().formattedDataSize(vm.memory)) << tr("Up for %1").arg(uptimeText(vm.uptime));
-                if (!vm.ip.empty()) tip << tr("Address: %1").arg(QString::fromStdString(vm.ip));
+                vmTip << tr("Memory: %1").arg(QLocale().formattedDataSize(vm.memory)) << tr("Up for %1").arg(uptimeText(vm.uptime));
+                if (!vm.ip.empty()) vmTip << tr("Address: %1").arg(QString::fromStdString(vm.ip));
             }
-            tip << tr("Generation %1").arg(vm.generation) << QString::fromStdString(vm.status) << tr("The graph: its CPU use over the last 80 seconds");
-            item->setToolTip(0, tip.join(QLatin1Char('\n')));
+            vmTip << tr("Generation %1").arg(vm.generation) << QString::fromStdString(vm.status);
+            item->setToolTip(0, vmTip.join(QLatin1Char('\n')));
             if (host == keepHost && vm.id == keep) tree_->setCurrentItem(item);
         }
-        folding_->apply(parent);
+        if (!find.isEmpty() && !hostHit && parent->childCount() == 0 && host->status() == Status::Connected) {
+            delete parent;
+            continue;
+        }
+        if (find.isEmpty()) folding_->apply(parent);
+        else { // all open while filtering, the folds kept for after
+            const QSignalBlocker blocker(tree_);
+            parent->setExpanded(true);
+        }
     }
     if (!tree_->currentItem() && tree_->topLevelItemCount()) tree_->setCurrentItem(tree_->topLevelItem(0));
     note_->setVisible(ids_.isEmpty());

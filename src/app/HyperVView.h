@@ -13,6 +13,7 @@
 class Folding;
 class QAction;
 class QLabel;
+class QLineEdit;
 class QSettings;
 class QTreeWidget;
 
@@ -64,5 +65,6 @@ private:
     QLabel* note_;
     Folding* folding_;
     Actions actions_; // the selected row's
-    QAction *addHost_, *removeHost_, *hideStopped_;
+    QLineEdit* search_;
+    QAction *addHost_, *removeHost_, *hideStopped_, *filter_;
 };
