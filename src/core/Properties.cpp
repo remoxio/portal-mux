@@ -232,6 +232,8 @@ static std::vector<PropertyDef> localProperties()
         {"shell", "Shell", "General", K::Choice, "", shellChoices(), 0, 0, "Also runs the command below, if one is given"},
         {"command", "Run command instead of a shell", "General", K::Text, "", {}, 0, 0, "Empty = the shell, interactive"},
         {"workingDir", "Start in folder", "General", K::Directory, "", {}, 0, 0, "Empty = your home folder"},
+        {"loginCommands", "Commands after start", "General", K::Text, "", {}, 0, 0,
+         "Typed into the shell once it runs, then Enter; several separated by ;"},
     };
     addTerminalCommon(p);
     return p;
@@ -272,6 +274,8 @@ static std::vector<PropertyDef> sshProperties()
         {"jumpHost", "Jump host", "General", K::Choice, "", {{"", "None: connect directly"}, {"group", "As the group"}}, 0, 0,
          "The connection goes through this SSH server (ProxyJump); servers are added in Settings → SSH Servers"},
         {"command", "Run command instead of a shell", "General", K::Text, ""},
+        {"loginCommands", "Commands after login", "General", K::Text, "", {}, 0, 0,
+         "Typed into the shell once connected, then Enter; several separated by ; e.g. cd /srv; sudo -i"},
         {"compression", "Compression", "Advanced", K::Bool, "false"},
         {"keepalive", "Keepalive interval (s)", "Advanced", K::Int, "0", {}, 0, 3600, "0 = off"},
         {"localForwards", "Local forwards (ssh -L)", "Forwarding", K::Text, "", {}, 0, 0,

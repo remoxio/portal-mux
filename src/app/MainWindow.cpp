@@ -2470,6 +2470,16 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
             intoWindow(terminal);
         }
         if (!inSplit) runPostCommand(split ? static_cast<QWidget*>(split) : terminal);
+        if (const QString commands = QString::fromStdString(c.option("loginCommands")).trimmed();
+            !commands.isEmpty() && c.option("command").empty() && (local || c.protocol == Protocol::SSH)) {
+            auto once = std::make_shared<QMetaObject::Connection>();
+            *once = connect(terminal, &TerminalView::stateChanged, terminal, [terminal, commands, once](SessionState s) {
+                if (s != SessionState::Connected) return;
+                QObject::disconnect(*once);
+                terminal->paste(commands);
+                terminal->typeKey(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+            });
+        }
         connect(terminal, &TerminalView::reconnectRequested, this, [this, terminal, c, armed] {
             if (!splitOf(terminal)) *armed = false;
             openSession(withTyped(c, terminal->typedCredentials()), terminal);
