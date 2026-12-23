@@ -20,7 +20,7 @@ using rdc::Protocol;
 static constexpr std::pair<Protocol, const char*> protocolNames[] = {
     {Protocol::RDP, "rdp"}, {Protocol::VNC, "vnc"}, {Protocol::SPICE, "spice"}, {Protocol::SSH, "ssh"}, {Protocol::Android, "android"},
                                                      {Protocol::Moonlight, "moonlight"}, {Protocol::Local, "local"},
-                                                     {Protocol::Telnet, "telnet"}, {Protocol::Serial, "serial"}};
+                                                     {Protocol::Telnet, "telnet"}, {Protocol::Serial, "serial"}, {Protocol::Container, "container"}};
 
 const char* protocolName(Protocol p)
 {

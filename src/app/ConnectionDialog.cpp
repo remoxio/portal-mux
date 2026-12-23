@@ -139,7 +139,7 @@ ConnectionDialog::ConnectionDialog(const rdc::Connection& c, const QStringList& 
     protocol_ = new QComboBox;
     for (auto [p, label] : {std::pair{Protocol::RDP, "RDP"}, {Protocol::VNC, "VNC"}, {Protocol::SPICE, "SPICE"}, {Protocol::SSH, "SSH"},
                                {Protocol::Android, "Android (scrcpy)"}, {Protocol::Moonlight, "Moonlight (Sunshine, Apollo)"},
-                               {Protocol::Telnet, "Telnet"}, {Protocol::Serial, "Serial port"},
+                               {Protocol::Telnet, "Telnet"}, {Protocol::Serial, "Serial port"}, {Protocol::Container, "Container (Docker, Podman, Kubernetes)"},
                                {Protocol::Local, "Local terminal (this computer)"}})
         if (p != Protocol::Local || c.protocol == Protocol::Local) protocol_->addItem(QString::fromLatin1(label), int(p)); // one, built in
     protocol_->setCurrentIndex(protocol_->findData(int(c.protocol)));
@@ -178,18 +178,19 @@ ConnectionDialog::ConnectionDialog(const rdc::Connection& c, const QStringList& 
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     // adb serial (empty = the only device); no port, user or password
     validate_ = [this, buttons] {
-        const bool android = protocol() == Protocol::Android, serial = protocol() == Protocol::Serial;
-        hostLabel_->setText(android || serial ? tr("&Device:") : tr("&Host:"));
+        const bool android = protocol() == Protocol::Android, serial = protocol() == Protocol::Serial, container = protocol() == Protocol::Container;
+        hostLabel_->setText(android || serial ? tr("&Device:") : container ? tr("&Container:") : tr("&Host:"));
         look::setHint(hostHint_, android  ? tr("The serial from \"adb devices\", or host:port. Leave empty for the only connected device.")
                                  : serial ? tr("Such as /dev/ttyUSB0 or /dev/ttyACM0.")
+                                 : container ? tr("Its name or ID; for Kubernetes, the pod's name.")
                                           : QString());
         host_->setCompleter(serial ? serialCompleter_ : nullptr);
         const bool loginInside = protocol() == Protocol::Moonlight || protocol() == Protocol::Telnet; // paired, or logs in in the terminal
         const bool local = protocol() == Protocol::Local;
         generalForm_->setRowVisible(hostLabel_, !local);
-        generalForm_->setRowVisible(port_, !android && !local && !serial);
+        generalForm_->setRowVisible(port_, !android && !local && !serial && !container);
         for (QWidget* w : std::initializer_list<QWidget*>{username_, passwordLabel_})
-            generalForm_->setRowVisible(w, !android && !loginInside && !local && !serial && !usesLogin());
+            generalForm_->setRowVisible(w, !android && !loginInside && !local && !serial && !container && !usesLogin());
         buttons->button(QDialogButtonBox::Ok)->setEnabled(android || local || !host_->text().trimmed().isEmpty());
     };
     connect(host_, &QLineEdit::textChanged, this, validate_);

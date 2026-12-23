@@ -33,6 +33,31 @@ LocalTerminalSession::LocalTerminalSession(TerminalListener& listener, Connectio
 {
 }
 
+std::string containerCommand(const Connection& c)
+{
+    auto q = [](const std::string& s) {
+        std::string r = "'";
+        for (char ch : s) r += ch == '\'' ? std::string("'\\''") : std::string(1, ch);
+        return r + "'";
+    };
+    const std::string chosen = c.option("tool");
+    const std::string tool = chosen == "podman" || chosen == "kubectl" ? chosen : "docker"; // an imported file names no other program
+    std::string cmd = "exec " + tool;
+    if (const std::string context = c.option("context"); !context.empty())
+        cmd += (tool == "podman" ? " --connection " : " --context ") + q(context);
+    cmd += " exec -it";
+    if (tool == "kubectl") {
+        if (const std::string ns = c.option("namespace"); !ns.empty()) cmd += " -n " + q(ns);
+        if (const std::string in = c.option("container"); !in.empty()) cmd += " -c " + q(in);
+        cmd += " " + q(c.host) + " --";
+    } else {
+        if (const std::string user = c.option("user"); !user.empty()) cmd += " -u " + q(user);
+        cmd += " " + q(c.host);
+    }
+    const std::string shell = c.option("containerShell");
+    return cmd + (shell.empty() ? " sh -c 'command -v bash >/dev/null && exec bash || exec sh'" : " " + q(shell));
+}
+
 #ifdef _WIN32
 
 void LocalTerminalSession::connect()
@@ -59,7 +84,7 @@ void LocalTerminalSession::connect()
                               : shellEnv && *shellEnv ? shellEnv
                               : user && user->pw_shell && *user->pw_shell ? user->pw_shell
                                                                           : "/bin/sh";
-    const std::string command = connection_.option("command");
+    const std::string command = connection_.protocol == Protocol::Container ? containerCommand(connection_) : connection_.option("command");
     std::string dir = connection_.option("workingDir");
     if (dir.empty()) dir = user && user->pw_dir ? user->pw_dir : "/";
     std::vector<std::string> args;
@@ -108,6 +133,7 @@ void LocalTerminalSession::connect()
     }
     fcntl(master_, F_SETFD, FD_CLOEXEC); // not into later shells
     child_ = pid;
+    started_ = std::chrono::steady_clock::now();
     listener_.onStateChanged(SessionState::Connected);
     worker_ = std::jthread([this](std::stop_token stop) { run(stop); });
 }
@@ -128,7 +154,13 @@ void LocalTerminalSession::run(std::stop_token stop)
         else break; // EIO: shell exited
     }
     if (stop.stop_requested()) return; // disconnect() reaps the child
-    if (const pid_t pid = child_.exchange(-1); pid > 0) waitpid(pid, nullptr, 0);
+    int status = 0;
+    if (const pid_t pid = child_.exchange(-1); pid > 0) waitpid(pid, &status, 0);
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0 && std::chrono::steady_clock::now() - started_ < std::chrono::seconds(5)) {
+        listener_.onError("It ended at once, with exit code " + std::to_string(WEXITSTATUS(status)) + "."); // its output stays readable
+        listener_.onStateChanged(SessionState::Error);
+        return;
+    }
     listener_.onStateChanged(SessionState::Disconnected);
 }
 

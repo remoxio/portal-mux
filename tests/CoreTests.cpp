@@ -14,6 +14,7 @@
 #include "core/Properties.h"
 #include "media/VideoDecoder.h"
 #include "moonlight/GameStream.h"
+#include "local/LocalTerminalSession.h"
 #include "ssh/SshConfig.h"
 #include "ssh/SshForwards.h"
 #include "ssh/SshTunnel.h"
@@ -111,7 +112,7 @@ static void propertyTests()
 {
     using rdc::PropertyKind;
     for (auto protocol : {rdc::Protocol::RDP, rdc::Protocol::VNC, rdc::Protocol::SPICE, rdc::Protocol::SSH, rdc::Protocol::Android,
-                          rdc::Protocol::Moonlight, rdc::Protocol::Local, rdc::Protocol::Telnet, rdc::Protocol::Serial}) {
+                          rdc::Protocol::Moonlight, rdc::Protocol::Local, rdc::Protocol::Telnet, rdc::Protocol::Serial, rdc::Protocol::Container}) {
         std::set<std::string> keys;
         for (const rdc::PropertyDef& d : rdc::properties(protocol)) {
             assert(keys.insert(d.key).second);
@@ -921,6 +922,17 @@ static void localTerminalTests()
     assert(!json.contains("hunter") && !json.contains("nonsense") && json.contains("gateway.host"));
     const auto back = ConnectionStore::fromJson(ConnectionStore::toJson({secret}));
     assert(back.size() == 1 && back[0].option("gateway.host") == "gw" && back[0].name == "rdp" && back[0].password.empty());
+
+    rdc::Connection box; // a container's shell: quoted, only the three tools
+    box.protocol = rdc::Protocol::Container;
+    box.host = "web";
+    const std::string any = " sh -c 'command -v bash >/dev/null && exec bash || exec sh'";
+    assert(rdc::containerCommand(box) == "exec docker exec -it 'web'" + any);
+    box.options = {{"tool", "kubectl"}, {"namespace", "prod"}, {"container", "app"}, {"context", "k3s"}, {"containerShell", "zsh"}};
+    assert(rdc::containerCommand(box) == "exec kubectl --context 'k3s' exec -it -n 'prod' -c 'app' 'web' -- 'zsh'");
+    box.host = "a'b";
+    box.options = {{"tool", "/tmp/evil"}, {"user", "root"}};
+    assert(rdc::containerCommand(box) == "exec docker exec -it -u 'root' 'a'\\''b'" + any);
 }
 
 static void vtermResizeTests()

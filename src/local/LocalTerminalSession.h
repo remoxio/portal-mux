@@ -4,9 +4,13 @@
 #include "core/Session.h"
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 
 namespace rdc {
+
+// "docker exec -it …" and the like for a Container connection, for sh -c
+std::string containerCommand(const Connection& c);
 
 // A login shell or "command" on a pty; shortcut: POSIX only, Windows needs ConPTY
 class LocalTerminalSession : public TerminalSession {
@@ -30,6 +34,7 @@ private:
     int wake_[2] = {-1, -1}; // wakes the reader
     std::atomic<int> child_{-1};
     int cols_ = 80, rows_ = 24;
+    std::chrono::steady_clock::time_point started_;
 };
 
 } // namespace rdc

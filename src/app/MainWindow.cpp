@@ -231,6 +231,7 @@ static QString protocolLabel(Protocol p)
     case Protocol::Local: return QStringLiteral("Terminal");
     case Protocol::Telnet: return QStringLiteral("Telnet");
     case Protocol::Serial: return QStringLiteral("Serial");
+    case Protocol::Container: return QStringLiteral("Container");
     }
     return {};
 }
@@ -240,7 +241,7 @@ static QIcon protocolIcon(const QString& label)
     static const std::pair<const char*, const char*> glyphs[] = {
         {"RDP", "grid-2x2"}, {"VNC", "monitor"}, {"SPICE", "monitor-cog"}, {"SSH", "square-terminal"},
         {"SFTP", "folders"}, {"Android", "smartphone"}, {"Moonlight", "gamepad-2"}, {"Terminal", "terminal"}, {"Test", "image"},
-        {"Telnet", "network"}, {"Serial", "usb"}, {"KVM", "monitor-cog"}};
+        {"Telnet", "network"}, {"Serial", "usb"}, {"Container", "box"}, {"KVM", "monitor-cog"}};
     if (label == QLatin1String("Proxmox")) return icons::brand("proxmox-line");
     if (label == QLatin1String("Azure")) return icons::brand("azure-line");
     for (auto [name, glyph] : glyphs)
@@ -2463,10 +2464,12 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
     };
     const QString name = QString::fromStdString(c.name);
 
-    if (c.protocol == Protocol::SSH || c.protocol == Protocol::Local || c.protocol == Protocol::Telnet || c.protocol == Protocol::Serial) {
+    if (c.protocol == Protocol::SSH || c.protocol == Protocol::Local || c.protocol == Protocol::Telnet || c.protocol == Protocol::Serial ||
+        c.protocol == Protocol::Container) {
         const bool local = c.protocol == Protocol::Local;
         const QString address = local ? (c.option("shell").empty() ? tr("this computer")
                                                                    : tr("this computer · %1").arg(QFileInfo(QString::fromStdString(c.option("shell"))).fileName()))
+                                : c.protocol == Protocol::Container ? QStringLiteral("%1 · %2").arg(QString::fromStdString(c.option("tool")), QString::fromStdString(c.host))
                                 : c.protocol == Protocol::Serial ? QStringLiteral("%1 · %2 baud").arg(QString::fromStdString(c.host)).arg(c.number("baud"))
                                 : QString::fromStdString(c.username.empty() ? c.host : c.username + "@" + c.host) +
                                       (c.port > 0 ? QStringLiteral(":%1").arg(c.port) : QString());
@@ -2476,7 +2479,7 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
             terminal = createTerminal(c, address);
             if (replace) split->replace(replace, terminal);
             else split->split(beside, terminal, orientation);
-        } else if (local || c.protocol == Protocol::SSH) { // can be split later
+        } else if (local || c.protocol == Protocol::SSH || c.protocol == Protocol::Container) { // can be split later
             terminal = createTerminal(c, address);
             split = new SplitView(terminal);
             for (const char* p : {"protocol", "address"}) split->setProperty(p, terminal->property(p));
@@ -2506,7 +2509,7 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
         }
         if (!inSplit) runPostCommand(split ? static_cast<QWidget*>(split) : terminal);
         if (const QString commands = QString::fromStdString(c.option("loginCommands")).trimmed();
-            !commands.isEmpty() && c.option("command").empty() && (local || c.protocol == Protocol::SSH)) {
+            !commands.isEmpty() && c.option("command").empty() && (local || c.protocol == Protocol::SSH || c.protocol == Protocol::Container)) {
             auto once = std::make_shared<QMetaObject::Connection>();
             *once = connect(terminal, &TerminalView::stateChanged, terminal, [terminal, commands, once](SessionState s) {
                 if (s != SessionState::Connected) return;
@@ -2530,6 +2533,8 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
         if (local) {
             terminal->start(std::make_unique<rdc::LocalTerminalSession>(*terminal, c));
             addFilePanel(terminal, c, panel);
+        } else if (c.protocol == Protocol::Container) {
+            terminal->start(std::make_unique<rdc::LocalTerminalSession>(*terminal, c));
         } else if (c.protocol != Protocol::SSH) {
             terminal->start(std::make_unique<rdc::StreamTerminalSession>(*terminal, c));
         } else {

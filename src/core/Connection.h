@@ -6,7 +6,7 @@
 
 namespace rdc {
 
-enum class Protocol { RDP, VNC, SPICE, SSH, Android, Moonlight, Local, Telnet, Serial };
+enum class Protocol { RDP, VNC, SPICE, SSH, Android, Moonlight, Local, Telnet, Serial, Container };
 
 inline int defaultPort(Protocol p)
 {
@@ -20,6 +20,7 @@ inline int defaultPort(Protocol p)
     case Protocol::Local: return 0;
     case Protocol::Telnet: return 23;
     case Protocol::Serial: return 0;
+    case Protocol::Container: return 0;
     }
     return 0;
 }

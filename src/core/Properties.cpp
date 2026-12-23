@@ -239,6 +239,22 @@ static std::vector<PropertyDef> localProperties()
     return p;
 }
 
+static std::vector<PropertyDef> containerProperties()
+{
+    std::vector<PropertyDef> p = {
+        {"tool", "Tool", "General", K::Choice, "docker", {{"docker", "Docker"}, {"podman", "Podman"}, {"kubectl", "Kubernetes (kubectl)"}}},
+        {"context", "Context", "General", K::Text, "", {}, 0, 0, "Empty = the current one (podman: its connection)"},
+        {"namespace", "Namespace", "General", K::Text, "", {}, 0, 0, "Kubernetes only; empty = the context's"},
+        {"container", "Container in the pod", "General", K::Text, "", {}, 0, 0, "Kubernetes only; empty = the pod's default"},
+        {"user", "User", "General", K::Text, "", {}, 0, 0, "Docker and Podman only; empty = the image's"},
+        {"containerShell", "Shell", "General", K::Text, "", {}, 0, 0, "Empty = bash if the container has it, else sh"},
+        {"loginCommands", "Commands after start", "General", K::Text, "", {}, 0, 0,
+         "Typed into the shell once it runs, then Enter; several separated by ;"},
+    };
+    addTerminalCommon(p);
+    return p;
+}
+
 static std::vector<PropertyDef> telnetProperties()
 {
     std::vector<PropertyDef> p = {
@@ -363,7 +379,8 @@ const std::vector<PropertyDef>& properties(Protocol protocol)
                                           spice = withLogin(spiceProperties()), ssh = withLogin(sshProperties()),
                                           android = androidProperties(),
                                           moonlight = moonlightProperties(), local = localProperties(),
-                                          telnet = telnetProperties(), serial = serialProperties();
+                                          telnet = telnetProperties(), serial = serialProperties(),
+                                          container = containerProperties();
     switch (protocol) {
     case Protocol::RDP: return rdp;
     case Protocol::VNC: return vnc;
@@ -374,6 +391,7 @@ const std::vector<PropertyDef>& properties(Protocol protocol)
     case Protocol::Local: return local;
     case Protocol::Telnet: return telnet;
     case Protocol::Serial: return serial;
+    case Protocol::Container: return container;
     }
     return rdp;
 }
