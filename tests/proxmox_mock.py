@@ -7,7 +7,7 @@
         -object secret,id=vpw,data=PVEVNC:6 -vnc 127.0.0.1:20,password-secret=vpw
 
 Logins: root@pam / pvepass (ticket), root@pam!rdc / tok-secret (API token), tfa@pam / pvepass (asks for 2FA: TOTP 123456 or recovery abcd-efgh).
-Container 200's console (termproxy) is a bash in a pty, started in DIR.
+Container 200's console and a node's Shell (termproxy) are a bash in a pty, started in DIR.
 """
 import argparse
 import base64
@@ -713,7 +713,7 @@ class Api(http.server.BaseHTTPRequestHandler):
                 snaps = [dict(s, **({"parent": SNAPSHOTS[vmid][i - 1]["name"]} if i else {})) for i, s in enumerate(SNAPSHOTS.get(vmid, []))]
                 return self.reply(200, snaps + [{"name": "current", "description": "You are here!", **({"parent": CURRENT[vmid]} if CURRENT.get(vmid) else {}),
                                                  **({"running": 1} if g["status"] == "running" else {})}])
-        if len(parts) == 8 and parts[3] == "nodes" and parts[7] == "vncwebsocket":
+        if (len(parts) == 8 and parts[3] == "nodes" and parts[7] == "vncwebsocket") or (len(parts) == 6 and parts[3] == "nodes" and parts[5] == "vncwebsocket"):
             return self.websocket(dict(urllib.parse.parse_qsl(url.query)))
         self.reply(501, reason=f"Method 'GET {self.path}' not implemented")
 
@@ -859,6 +859,9 @@ class Api(http.server.BaseHTTPRequestHandler):
             return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             return self.firewall("POST", parts[6], parts[8:], form)
+        if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "termproxy":  # the node's shell
+            print("termproxy: node", parts[4], flush=True)
+            return self.reply(200, {"port": TERM_PROXY_PORT, "ticket": TERM_TICKET, "user": self.user(), "upid": f"UPID:{parts[4]}:0003:vncshell::root@pam:"})
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "vzdump":
             with lock:
                 vmid, storage = int(form.get("vmid", 0)), form.get("storage", "")

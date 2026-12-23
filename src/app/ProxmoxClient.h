@@ -52,7 +52,7 @@ public:
     QNetworkReply* upload(const QString& path, QHttpMultiPart* parts, std::function<void(QByteArray json)> done, Fail onFail);
     // the task a call started (its answer: the task's ID) until it ends; error empty if it went well
     void waitTask(const std::string& node, const QByteArray& startedJson, std::function<void(const QString& error)> done);
-    static QString guestPath(const proxmox::Guest& guest, const QString& rest); // "/nodes/<node>/<type>/<vmid>/<rest>"
+    static QString guestPath(const proxmox::Guest& guest, const QString& rest); // "/nodes/<node>/<type>/<vmid>/<rest>"; no type: "/nodes/<node>/<rest>"
     bool trusts(const QSslCertificate& certificate) const;
 
 signals:

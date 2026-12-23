@@ -81,6 +81,9 @@ private:
     void openSpice(const Console& console);
     void openVnc(const Console& console);
     void openTerminal(const Console& console);
+public:
+    void nodeShell(const QString& key, QWidget* replace); // key: "<server id>/<node>"; replace: its terminal, on Reconnect
+private:
     void consoleFailed(const Console& console, const QString& message);
     QString consoleAddress(const Console& console) const;
 
@@ -92,7 +95,7 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_, *upload_, *download_;
+    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_, *upload_, *download_, *shell_;
     QAction *showVms_, *showCts_, *showTemplates_, *filter_;
     QLineEdit* search_;
     int following_ = 0; // open tabs: poll while the view is hidden too

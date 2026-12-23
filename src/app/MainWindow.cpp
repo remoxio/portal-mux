@@ -2989,10 +2989,24 @@ void MainWindow::openAzureConsole(const QString& key)
     addGuestTab(tab, tab->name(), tab->name());
 }
 
-void MainWindow::openProxmoxTerminal(const QString&, QWidget* replace, const QString& name, const QString& address,
+void MainWindow::openProxmoxTerminal(const QString& key, QWidget* replace, const QString& name, const QString& address,
                                      const std::function<std::unique_ptr<rdc::TerminalSession>(rdc::TerminalListener&)>& make)
 {
     auto* console = qobject_cast<VmConsole*>(replace);
+    if (auto* old = qobject_cast<TerminalView*>(replace)) return old->start(make(*old)); // a node's shell, again
+    if (!console && !replace) { // a node's shell: its own tab
+        Connection c;
+        c.protocol = Protocol::Serial;
+        c.name = name.toStdString();
+        c.host = address.toStdString();
+        TerminalView* terminal = createTerminal(c, address, QStringLiteral("Terminal"));
+        addSessionTab(terminal, name, address);
+        connect(terminal, &TerminalView::reconnectRequested, this, [this, terminal, key] { proxmox_->nodeShell(key, terminal); });
+        terminal->start(make(*terminal));
+        terminal->setFocus();
+        updateSessionActions();
+        return;
+    }
     if (!console) return;
     Connection c;
     c.protocol = Protocol::Serial;

@@ -181,10 +181,15 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
         if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) proxmox::downloadToStorage(c, selectedNode(), this, report);
     });
     download_->setToolTip(tr("The node fetches an ISO image or container template from the web into one of its storages"));
+    shell_ = make("square-terminal", tr("&Shell"), [this] {
+        if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty())
+            nodeShell(QString::fromStdString(c->server().id) + QLatin1Char('/') + selectedNode(), nullptr);
+    });
+    shell_->setToolTip(tr("A terminal on the node, as root, like the web UI's Shell"));
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
              {a.open, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
-             {createVm_, createCt_, separator(), upload_, download_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
+             {shell_, separator(), createVm_, createCt_, separator(), upload_, download_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedGuest()) return actions_.open->trigger(); // its tab, on Summary; Console connects when its page is opened
         if (ProxmoxClient* c = selectedClient(); c && c->problem() != Problem::None) return fix(c);
@@ -632,7 +637,7 @@ void ProxmoxView::updateActions()
     updateActions(actions_, selectedGuest());
     for (QAction* a : {edit_, remove_}) a->setEnabled(selectedClient());
     const bool healthy = selectedClient() && selectedClient()->problem() == Problem::None && !selectedNode().isEmpty();
-    for (QAction* a : {createVm_, createCt_, upload_, download_}) a->setEnabled(healthy);
+    for (QAction* a : {shell_, createVm_, createCt_, upload_, download_}) a->setEnabled(healthy);
     web_->setEnabled(selectedClient() || clients_.size() == 1);
     refresh_->setEnabled(!clients_.empty());
 }
@@ -686,6 +691,17 @@ void ProxmoxView::requestConsole(const QString& key, QWidget* replace, const QSt
                           [this, console](const QString& message) { consoleFailed(console, message); });
 }
 
+void ProxmoxView::nodeShell(const QString& key, QWidget* replace)
+{
+    const std::string serverId = key.section(QLatin1Char('/'), 0, 0).toStdString();
+    const auto client = std::find_if(clients_.begin(), clients_.end(), [&](ProxmoxClient* c) { return c->server().id == serverId; });
+    if (client == clients_.end()) return;
+    Guest node;
+    node.node = key.section(QLatin1Char('/'), 1).toStdString();
+    node.name = node.node;
+    openTerminal({*client, node, key, replace, replace != nullptr, {}});
+}
+
 void ProxmoxView::consoleFailed(const Console& console, const QString& message)
 {
     QMessageBox::warning(this, tr("Console"), tr("No console for %1: %2").arg(QString::fromStdString(console.guest.name), message));
@@ -693,6 +709,7 @@ void ProxmoxView::consoleFailed(const Console& console, const QString& message)
 
 QString ProxmoxView::consoleAddress(const Console& console) const
 {
+    if (console.guest.type.empty()) return QStringLiteral("%1 · %2").arg(QString::fromStdString(console.client->server().name), QString::fromStdString(console.guest.node));
     return QStringLiteral("%1 · %2/%3").arg(QString::fromStdString(console.client->server().name), QString::fromStdString(console.guest.node))
         .arg(console.guest.vmid);
 }

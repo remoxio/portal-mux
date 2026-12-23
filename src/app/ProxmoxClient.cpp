@@ -248,6 +248,7 @@ void ProxmoxClient::requestSpice(const Guest& guest, std::function<void(QByteArr
 
 QString ProxmoxClient::guestPath(const Guest& guest, const QString& rest)
 {
+    if (guest.type.empty()) return QStringLiteral("/nodes/%1/%2").arg(QString::fromStdString(guest.node), rest); // the node itself
     return QStringLiteral("/nodes/%1/%2/%3/%4").arg(QString::fromStdString(guest.node), QString::fromStdString(guest.type)).arg(guest.vmid).arg(rest);
 }
 
