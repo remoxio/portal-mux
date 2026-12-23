@@ -374,7 +374,7 @@ void KvmHost::updateButtons()
     poolXml_->setEnabled(hasPool);
     poolAutostart_->setEnabled(hasPool);
     poolAutostart_->setChecked(hasPool && p->data(0, Qt::UserRole + 1).toBool());
-    volAdd_->setEnabled(poolOn);
+    volAdd_->setEnabled(poolOn && p->text(1) != u"iscsi"); // its LUNs are the target's
     volResize_->setEnabled(poolOn && !selectedVolume().isEmpty());
     volDelete_->setEnabled(poolOn && !selectedVolume().isEmpty());
 }
@@ -387,9 +387,11 @@ void KvmHost::addNetwork()
     while (taken(u"network%1"_s.arg(k))) ++k;
     Window w(this, tr("Add: Virtual Network"));
     QLineEdit* netName = line(u"network%1"_s.arg(k));
-    QComboBox* mode = choice({{u"nat"_s, u"NAT"_s}, {u"route"_s, tr("Routed")}, {u"open"_s, tr("Open")}, {QString(), tr("Isolated")}}, u"nat"_s);
+    QComboBox* mode = choice({{u"nat"_s, u"NAT"_s}, {u"route"_s, tr("Routed")}, {u"open"_s, tr("Open")}, {QString(), tr("Isolated")},
+                                 {u"bridge"_s, tr("Bridge on the host")}}, u"nat"_s);
     QLineEdit* device = line({}, tr("Any physical device"));
     QLineEdit* subnet = line(freeSubnet(nets));
+    QLineEdit* subnet6 = line({}, tr("None, e.g. fd00:1234::/64"));
     QCheckBox* dhcp = check(tr("Enable DHCPv4"), true);
     QLineEdit* start = line({});
     QLineEdit* end = line({});
@@ -403,22 +405,45 @@ void KvmHost::addNetwork()
     };
     ranges();
     QObject::connect(subnet, &QLineEdit::textEdited, &w, ranges);
-    QObject::connect(mode, &QComboBox::currentIndexChanged, &w, [=] { device->setEnabled(picked(mode) == u"nat" || picked(mode) == u"route"); });
+    auto follow = [=] {
+        const bool bridge = picked(mode) == u"bridge";
+        device->setEnabled(picked(mode) == u"nat" || picked(mode) == u"route" || bridge);
+        device->setPlaceholderText(bridge ? tr("The host's bridge, e.g. br0") : tr("Any physical device"));
+        for (QWidget* e : std::initializer_list<QWidget*>{subnet, subnet6, dhcp, domain}) e->setEnabled(!bridge);
+        start->setEnabled(!bridge && dhcp->isChecked());
+        end->setEnabled(!bridge && dhcp->isChecked());
+    };
+    QObject::connect(mode, &QComboBox::currentIndexChanged, &w, follow);
     QObject::connect(dhcp, &QCheckBox::toggled, &w, [=](bool on) {
         start->setEnabled(on);
         end->setEnabled(on);
     });
     w.add(Window::Wide, tr("Name:"), netName);
-    w.add(Window::Wide, tr("Mode:"), mode, tr("NAT: guests reach out through the host's address; Routed: the network is routed to them; Open: no firewall rules; Isolated: guests and host only"));
+    w.add(Window::Wide, tr("Mode:"), mode, tr("NAT: guests reach out through the host's address; Routed: the network is routed to them; Open: no firewall rules; Isolated: guests and host only; Bridge: guests join a bridge the host already has, on its LAN"));
     w.add(Window::Wide, tr("Forward to:"), device);
     w.add(Window::Wide, tr("IPv4 network:"), subnet, tr("The host takes its first address"));
     w.add(Window::Wide, QString(), dhcp);
     w.add(Window::Wide, tr("DHCP start:"), start);
     w.add(Window::Wide, tr("DHCP end:"), end);
+    w.add(Window::Wide, tr("IPv6 network:"), subnet6, tr("The host takes its first address and announces it to the guests"));
     w.add(Window::Wide, tr("DNS domain:"), domain, {}, true);
     if (!w.run()) return;
     const QString n = netName->text().trimmed();
     if (n.isEmpty() || taken(n)) return warn(tr("Pick a name no other virtual network has."));
+    if (picked(mode) == u"bridge") {
+        if (device->text().trimmed().isEmpty()) return warn(tr("Name the host's bridge, such as br0."));
+        return run(host_->defineNetwork(u"<network><name>%1</name><forward mode='bridge'/><bridge name='%2'/></network>"_s.arg(
+                                            domxml::escaped(n), domxml::escaped(device->text().trimmed())), true));
+    }
+    QString ip6;
+    if (const QString text6 = subnet6->text().trimmed(); !text6.isEmpty()) {
+        const auto [address6, prefix6] = QHostAddress::parseSubnet(text6);
+        if (address6.protocol() != QAbstractSocket::IPv6Protocol || prefix6 < 8 || prefix6 > 64) return warn(tr("The IPv6 network is like fd00:1234::/64."));
+        Q_IPV6ADDR first = address6.toIPv6Address();
+        for (int bit = prefix6; bit < 128; ++bit) first[bit / 8] &= quint8(~(0x80 >> (bit % 8)));
+        first[15] |= 1;
+        ip6 = u"<ip family='ipv6' address='%1' prefix='%2'/>"_s.arg(QHostAddress(first).toString()).arg(prefix6);
+    }
     const auto [address, prefix] = QHostAddress::parseSubnet(subnet->text().trimmed());
     if (address.protocol() != QAbstractSocket::IPv4Protocol || prefix < 8 || prefix > 30) return warn(tr("The IPv4 network is like 192.168.100.0/24."));
     const quint32 base = address.toIPv4Address() & ~((1u << (32 - prefix)) - 1);
@@ -428,8 +453,8 @@ void KvmHost::addNetwork()
                                                                                 : u"<forward mode='%1' dev='%2'/>"_s.arg(picked(mode), domxml::escaped(device->text().trimmed()));
     const QString range = dhcp->isChecked() ? u"<dhcp><range start='%1' end='%2'/></dhcp>"_s.arg(domxml::escaped(start->text().trimmed()), domxml::escaped(end->text().trimmed())) : QString();
     const QString dns = domain->text().trimmed().isEmpty() ? QString() : u"<domain name='%1' localOnly='yes'/>"_s.arg(domxml::escaped(domain->text().trimmed()));
-    const QString xml = u"<network><name>%1</name>%2<bridge stp='on' delay='0'/>%3<ip address='%4' prefix='%5'>%6</ip></network>"_s.arg(
-        domxml::escaped(n), forward, dns, QHostAddress(base + 1).toString(), QString::number(prefix), range);
+    const QString xml = u"<network><name>%1</name>%2<bridge stp='on' delay='0'/>%3<ip address='%4' prefix='%5'>%6</ip>%7</network>"_s.arg(
+        domxml::escaped(n), forward, dns, QHostAddress(base + 1).toString(), QString::number(prefix), range, ip6);
     run(host_->defineNetwork(xml, true));
 }
 
@@ -448,17 +473,21 @@ void KvmHost::addPool()
     Window w(this, tr("Add: Storage Pool"));
     QLineEdit* poolName = line(u"pool%1"_s.arg(k));
     QComboBox* type = choice({{u"dir"_s, tr("Filesystem directory")}, {u"netfs"_s, tr("Network exported directory (NFS)")},
-                              {u"logical"_s, tr("LVM volume group")}, {u"fs"_s, tr("Pre-formatted block device")}},
+                              {u"logical"_s, tr("LVM volume group")}, {u"fs"_s, tr("Pre-formatted block device")},
+                              {u"iscsi"_s, tr("iSCSI target")}, {u"zfs"_s, tr("ZFS pool")}},
                              u"dir"_s);
     QLineEdit* target = line(parent + u"/pool%1"_s.arg(k));
     QLineEdit* sourceHost = line({}, u"nfs.example.com"_s);
     QLineEdit* source = line({});
     auto follow = [=] {
         const QString t = picked(type);
-        sourceHost->setEnabled(t == u"netfs");
+        sourceHost->setEnabled(t == u"netfs" || t == u"iscsi");
+        sourceHost->setPlaceholderText(t == u"iscsi" ? u"san.example.com"_s : u"nfs.example.com"_s);
         source->setEnabled(t != u"dir");
-        target->setEnabled(t != u"logical");
-        source->setPlaceholderText(t == u"netfs" ? tr("/export/images") : t == u"logical" ? tr("The volume group's name") : t == u"fs" ? u"/dev/sdb1"_s : QString());
+        target->setEnabled(t != u"logical" && t != u"zfs");
+        if (t == u"iscsi") target->setText(u"/dev/disk/by-path"_s);
+        source->setPlaceholderText(t == u"netfs" ? tr("/export/images") : t == u"logical" ? tr("The volume group's name") : t == u"fs" ? u"/dev/sdb1"_s
+                                   : t == u"iscsi" ? u"iqn.2024-01.com.example:storage"_s : t == u"zfs" ? tr("The ZFS pool or dataset, e.g. tank/vms") : QString());
     };
     follow();
     QObject::connect(type, &QComboBox::currentIndexChanged, &w, follow);
@@ -469,19 +498,23 @@ void KvmHost::addPool()
     w.add(Window::Wide, tr("Type:"), type);
     w.add(Window::Wide, tr("Target path:"), target, tr("Where its volumes are: the directory, or the mount point"));
     w.add(Window::Wide, tr("Source host:"), sourceHost);
-    w.add(Window::Wide, tr("Source:"), source, tr("The export, the volume group or the device"));
+    w.add(Window::Wide, tr("Source:"), source, tr("The export, the volume group, the device, the target's IQN or the ZFS pool"));
     if (!w.run()) return;
     const QString n = poolName->text().trimmed(), t = picked(type), path = target->text().trimmed(), from = source->text().trimmed();
     if (n.isEmpty() || taken(n)) return warn(tr("Pick a name no other storage pool has."));
-    if (t != u"logical" && !path.startsWith(u'/')) return warn(tr("The target path is a full path, from /."));
+    if (t != u"logical" && t != u"zfs" && !path.startsWith(u'/')) return warn(tr("The target path is a full path, from /."));
     if (t != u"dir" && from.isEmpty()) return warn(tr("The source is needed for this type."));
     if (t == u"netfs" && sourceHost->text().trimmed().isEmpty()) return warn(tr("The NFS server is needed."));
+    if (t == u"iscsi" && sourceHost->text().trimmed().isEmpty()) return warn(tr("The iSCSI server is needed."));
     QString sourceXml;
     if (t == u"netfs") sourceXml = u"<source><host name='%1'/><dir path='%2'/><format type='auto'/></source>"_s.arg(domxml::escaped(sourceHost->text().trimmed()), domxml::escaped(from));
     else if (t == u"logical") sourceXml = u"<source><name>%1</name><format type='lvm2'/></source>"_s.arg(domxml::escaped(from));
+    else if (t == u"iscsi") sourceXml = u"<source><host name='%1'/><device path='%2'/></source>"_s.arg(domxml::escaped(sourceHost->text().trimmed()), domxml::escaped(from));
+    else if (t == u"zfs") sourceXml = u"<source><name>%1</name></source>"_s.arg(domxml::escaped(from));
     else if (t == u"fs") sourceXml = u"<source><device path='%1'/><format type='auto'/></source>"_s.arg(domxml::escaped(from));
     const QString targetPath = t == u"logical" ? u"/dev/"_s + from : path;
-    run(host_->definePool(u"<pool type='%1'><name>%2</name>%3<target><path>%4</path></target></pool>"_s.arg(t, domxml::escaped(n), sourceXml, domxml::escaped(targetPath)), true));
+    const QString targetXml = t == u"zfs" ? QString() : u"<target><path>%1</path></target>"_s.arg(domxml::escaped(targetPath)); // ZFS: libvirt's /dev/zvol/<pool>
+    run(host_->definePool(u"<pool type='%1'><name>%2</name>%3%4</pool>"_s.arg(t, domxml::escaped(n), sourceXml, targetXml), true));
 }
 
 void KvmHost::deletePool()
@@ -503,7 +536,7 @@ void KvmHost::addVolume()
 {
     const QString pool = selectedPool();
     const QTreeWidgetItem* p = pools_->currentItem();
-    const bool files = p && p->text(1) != u"logical" && p->text(1) != u"disk";
+    const bool files = p && p->text(1) != u"logical" && p->text(1) != u"disk" && p->text(1) != u"zfs";
     Window w(this, tr("Add: Volume in %1").arg(pool));
     QLineEdit* volName = line(u"volume1"_s);
     QComboBox* format = choice({{u"qcow2"_s, u"qcow2"_s}, {u"raw"_s, u"raw"_s}}, files ? u"qcow2"_s : u"raw"_s);
