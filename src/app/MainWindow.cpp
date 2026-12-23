@@ -1,3 +1,4 @@
+#include "app/CommandPalette.h"
 #include "app/MainWindow.h"
 
 #include "app/About.h"
@@ -504,6 +505,11 @@ MainWindow::MainWindow(QWidget* parent)
     sendKeysMenu_->addSeparator();
     for (uint32_t i = 0; i < 12; ++i) addKeys(tr("Ctrl+Alt+F%1").arg(i + 1), {ctrl, alt, key(i < 10 ? 0x3B + i : 0x57 + i - 10, 0xffbe + i)});
     addAction(fullScreenAction_); // its shortcut must work with the menu bar hidden
+    paletteAction_ = new QAction(icons::lucide("search"), tr("Command &Palette…"), this);
+    paletteAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P));
+    paletteAction_->setShortcutContext(Qt::ApplicationShortcut); // detached windows too
+    connect(paletteAction_, &QAction::triggered, this, &MainWindow::showPalette);
+    addAction(paletteAction_);
     const std::pair<QAction*, void (RemoteView::*)(bool)> toggles[] = {
         {viewOnlyAction_, &RemoteView::setViewOnly},   {clipboardAction_, &RemoteView::setClipboardSharing},
         {localCursorAction_, &RemoteView::setLocalCursor}, {grabKeysAction_, &RemoteView::setGrabKeys},
@@ -595,6 +601,8 @@ MainWindow::MainWindow(QWidget* parent)
     file->addSeparator();
     file->addAction(icons::lucide("log-out"), tr("&Quit"), QKeySequence::Quit, this, &QWidget::close)->setMenuRole(QAction::QuitRole);
     QMenu* view = menuBar()->addMenu(tr("&View"));
+    view->addAction(paletteAction_);
+    view->addSeparator();
     auto addToggle = [&](QAction*& action, const QString& text, const char* key) {
         const QString setting = QStringLiteral("view/") + QLatin1String(key);
         action = view->addAction(text);
@@ -2555,7 +2563,7 @@ QScrollArea* MainWindow::createDisplay(const Connection& c)
     connect(view, &RemoteView::message, status_, [this](const QString& text, int timeoutMs) {
         text.isEmpty() ? status_->clearMessage() : status_->showMessage(text, timeoutMs);
     });
-    view->setWindowShortcuts(fullScreenAction_->shortcuts());
+    view->setWindowShortcuts(fullScreenAction_->shortcuts() + paletteAction_->shortcuts());
     connect(view, &RemoteView::alwaysTrustChosen, this, [this, id = c.id] {
         const Connection* saved = store_.find(id);
         if (!saved) return;
@@ -2946,7 +2954,7 @@ void MainWindow::openTestPattern()
     scroll->setWidget(view);
     scroll->setProperty("protocol", QStringLiteral("Test"));
     addSessionTab(scroll, tr("Test pattern"), {});
-    view->setWindowShortcuts(fullScreenAction_->shortcuts());
+    view->setWindowShortcuts(fullScreenAction_->shortcuts() + paletteAction_->shortcuts());
     view->start(std::make_unique<rdc::TestPatternSession>(*view), RemoteView::Options{});
     view->setFocus();
     updateSessionActions();
@@ -3470,6 +3478,45 @@ void MainWindow::applyViewOrder()
     }
 }
 
+void MainWindow::showPalette()
+{
+    std::vector<palette::Entry> entries;
+    fillSessionsMenu();
+    for (QAction* a : sessionsMenu_->actions())
+        if (a->isEnabled()) entries.push_back({a->icon(), a->text(), tr("Tab"), [a = QPointer<QAction>(a)] { if (a) a->trigger(); }});
+    const QStringList order = settings_->value(QStringLiteral("connections/recent")).toStringList(); // recent ones first
+    std::vector<const Connection*> connections;
+    for (const Connection& c : store_.all()) connections.push_back(&c);
+    const auto rank = [&](const Connection* c) {
+        const qsizetype i = order.indexOf(QString::fromStdString(c->id));
+        return i < 0 ? order.size() : i;
+    };
+    std::stable_sort(connections.begin(), connections.end(), [&](const Connection* a, const Connection* b) { return rank(a) < rank(b); });
+    for (const Connection* c : connections) {
+        QString detail = tr("Connect");
+        if (!c->group.empty()) detail += QStringLiteral(" · ") + QString::fromStdString(c->group);
+        if (!c->host.empty()) detail += QStringLiteral(" · ") + QString::fromStdString(c->host);
+        entries.push_back({protocolIcon(protocolLabel(c->protocol)), QString::fromStdString(c->name), detail,
+                           [this, id = c->id] { connectTo(id); }});
+    }
+    std::function<void(QMenu*, const QString&)> walk = [&](QMenu* menu, const QString& path) {
+        for (QAction* a : menu->actions()) {
+            if (a->isSeparator() || !a->isVisible() || a == paletteAction_) continue;
+            const QString text = QString(a->text()).remove(QLatin1Char('&'));
+            if (a->menu()) {
+                walk(a->menu(), path + QStringLiteral(" › ") + text);
+                continue;
+            }
+            if (!a->isEnabled() || text.isEmpty()) continue;
+            entries.push_back({a->icon(), a->isCheckable() ? text + (a->isChecked() ? tr(" (on)") : tr(" (off)")) : text, path,
+                               [a = QPointer<QAction>(a)] { if (a) a->trigger(); }});
+        }
+    };
+    for (QAction* top : menuBar()->actions())
+        if (top->menu() && top->menu() != sessionsMenu_) walk(top->menu(), QString(top->text()).remove(QLatin1Char('&')));
+    palette::show(QApplication::activeWindow() ? QApplication::activeWindow() : this, std::move(entries));
+}
+
 void MainWindow::fillSessionsMenu()
 {
     sessionsMenu_->clear();
@@ -3494,8 +3541,8 @@ void MainWindow::fillSessionsMenu()
                 add(tabs_->widget(i), tabs_->tabText(i), i == tabs_->currentIndex(), [this, page = QPointer<QWidget>(tabs_->widget(i))] {
                     if (!page) return;
                     tabs_->setCurrentIndex(tabs_->indexOf(page));
-                    if (auto* view = page->findChild<RemoteView*>()) view->setFocus();
-                    else page->setFocus();
+                    if (RemoteView* view = currentView()) view->setFocus();
+                    else if (QWidget* shown = tabPage()) shown->setFocus(); // a split's current pane, a terminal
                 });
         }
     if (sessionsMenu_->isEmpty()) sessionsMenu_->addAction(tr("No tabs"))->setEnabled(false);

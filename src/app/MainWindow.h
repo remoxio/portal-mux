@@ -198,6 +198,7 @@ private:
     QActionGroup* toolBarStyle_ = nullptr; // macOS: Icon Only, Icon and Text, Text Only
     QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *pagesAction_, *copyKeyAction_, *typeAllAction_;
     QMenu* splitMenu_ = nullptr;
+    QAction* paletteAction_ = nullptr;
     QList<QAction*> viewToggles_; // View menu: Show KVM Manager, Show Proxmox
     struct SidebarView {
         QString key, title;
@@ -208,6 +209,7 @@ private:
     QAction *sidebarSeparator_, *sidebarSettings_; // the activity bar's menu, after the views
     QMenu *sessionsMenu_, *toolsMenu_;
     void fillSessionsMenu(); // every session: a tab or a detached window
+    void showPalette();
     std::vector<int> viewOrder() const;     // as the user put them (sidebar/viewOrder)
     void applyViewOrder();
     QToolBar* sessionBar_ = nullptr;
