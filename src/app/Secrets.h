@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 
+class QJsonObject;
 class QLineEdit;
 class QObject;
 class QWidget;
@@ -23,6 +24,11 @@ QString savedHint(bool saved); // a password field's hint
 // A password field's saved password: an eye shows it once the master password is typed again, a trash can deletes it
 // after asking. The eye shows typed text at once. deleted: after a deletion.
 void attach(QLineEdit* field, const std::string& id, std::function<void()> deleted = {});
+
+// Every saved password, sealed with a key from passphrase, for an export file. error: locked
+void exportSealed(QObject* context, const QString& passphrase, std::function<void(QJsonObject sealed, QString error)> done);
+// exportSealed's passwords into this computer's; ones saved here already are kept. false: wrong passphrase, done not called
+bool importSealed(const QJsonObject& sealed, const QString& passphrase, QObject* context, std::function<void(int added, QString error)> done);
 
 struct Status {
     bool master = false, locked = false;

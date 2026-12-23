@@ -371,6 +371,53 @@ void remove(const std::string& id)
     removeOld(id);
 }
 
+void exportSealed(QObject* context, const QString& passphrase, std::function<void(QJsonObject, QString)> done)
+{
+    withKey(context, true, [passphrase, done](bool ready) {
+        Vault& v = vault();
+        QJsonObject plain;
+        for (const auto& [name, sealed] : v.passwords) {
+            const auto value = ready ? open(*v.key, name.toUtf8(), sealed) : std::nullopt;
+            if (!value) return done({}, tr("The saved passwords are locked."));
+            plain[name] = QString::fromUtf8(*value);
+        }
+        const QByteArray salt = randomBytes(16);
+        const int rounds = 600000;
+        const QByteArray box = seal(derive(passphrase, salt, rounds), "portal-mux export", QJsonDocument(plain).toJson(QJsonDocument::Compact));
+        done(QJsonObject{{"salt", QString::fromLatin1(salt.toHex())}, {"rounds", rounds}, {"data", QString::fromLatin1(box.toHex())}}, {});
+    });
+}
+
+bool importSealed(const QJsonObject& sealed, const QString& passphrase, QObject* context, std::function<void(int, QString)> done)
+{
+    const QByteArray salt = QByteArray::fromHex(sealed.value(QStringLiteral("salt")).toString().toLatin1());
+    const int rounds = sealed.value(QStringLiteral("rounds")).toInt();
+    const auto plain = rounds > 0 && rounds <= 10000000 // a file's number: not one that hangs the app
+                           ? open(derive(passphrase, salt, rounds), "portal-mux export", QByteArray::fromHex(sealed.value(QStringLiteral("data")).toString().toLatin1()))
+                           : std::nullopt;
+    if (!plain) return false;
+    const QJsonObject passwords = QJsonDocument::fromJson(*plain).object();
+    struct State {
+        int pending = 1, added = 0;
+        QString error;
+    };
+    auto state = std::make_shared<State>();
+    auto finish = [state, done] {
+        if (--state->pending == 0) done(state->added, state->error);
+    };
+    for (auto it = passwords.begin(); it != passwords.end(); ++it) {
+        if (saved(it.key().toStdString())) continue; // this computer's stays
+        ++state->pending;
+        write(it.key().toStdString(), it.value().toString(), context, [state, finish](QString error) {
+            if (error.isEmpty()) ++state->added;
+            else if (state->error.isEmpty()) state->error = error;
+            finish();
+        });
+    }
+    finish();
+    return true;
+}
+
 bool saved(const std::string& id) { return vault().passwords.count(QString::fromStdString(id)) > 0; }
 
 QString savedHint(bool saved) { return saved ? tr("Saved. Type a new one to replace it.") : tr("Leave empty to be asked when connecting."); }

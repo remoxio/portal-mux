@@ -2136,18 +2136,40 @@ void MainWindow::exportConnections()
                                   {QStringLiteral("domain"), l.domain}});
     for (const auto& [group, d] : allGroupDefaults(settings_))
         groups.append(QJsonObject{{QStringLiteral("group"), group}, {QStringLiteral("login"), d.login}, {QStringLiteral("sshServer"), d.sshServer}});
-    const QJsonObject root{{QStringLiteral("version"), 1},       {QStringLiteral("connections"), ConnectionStore::toJson(store_.all())},
-                           {QStringLiteral("sshServers"), servers}, {QStringLiteral("logins"), logins},
-                           {QStringLiteral("groupDefaults"), groups}, {QStringLiteral("groups"), QJsonArray::fromStringList(groupList())}};
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(root).toJson()) < 0 || !file.commit()) {
-        QMessageBox::warning(this, tr("Export Connections"), tr("Could not write %1: %2").arg(path, file.errorString()));
-        return;
+    QJsonObject root{{QStringLiteral("version"), 1},       {QStringLiteral("connections"), ConnectionStore::toJson(store_.all())},
+                     {QStringLiteral("sshServers"), servers}, {QStringLiteral("logins"), logins},
+                     {QStringLiteral("groupDefaults"), groups}, {QStringLiteral("groups"), QJsonArray::fromStringList(groupList())}};
+    const QString title = tr("Export Connections");
+    auto write = [this, path, title](const QJsonObject& root) {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(root).toJson()) < 0 || !file.commit()) {
+            QMessageBox::warning(this, title, tr("Could not write %1: %2").arg(path, file.errorString()));
+            return;
+        }
+        QMessageBox::information(this, title,
+                                 tr("Saved %n connection(s) with the SSH servers, logins and group settings to %1.", "", int(store_.all().size())).arg(path) +
+                                     QLatin1Char(' ') + (root.contains(QStringLiteral("passwords")) ? tr("The saved passwords are in it, sealed with the passphrase.")
+                                                                                                   : tr("Passwords aren't in it.")));
+    };
+    QString passphrase;
+    for (;;) { // empty: without passwords
+        bool ok = false;
+        passphrase = QInputDialog::getText(this, title, tr("A passphrase seals the saved passwords into the file; it is asked for at import.\n"
+                                                           "Leave it empty to export without passwords."),
+                                           QLineEdit::Password, {}, &ok);
+        if (!ok) return;
+        if (passphrase.isEmpty()) break;
+        const QString again = QInputDialog::getText(this, title, tr("The passphrase again:"), QLineEdit::Password, {}, &ok);
+        if (!ok) return;
+        if (again == passphrase) break;
+        QMessageBox::warning(this, title, tr("The two passphrases differ."));
     }
-    QMessageBox::information(this, tr("Export Connections"),
-                             tr("Saved %n connection(s) with the SSH servers, logins and group settings to %1. Passwords aren't in it.", "",
-                                int(store_.all().size()))
-                                 .arg(path));
+    if (passphrase.isEmpty()) return write(root);
+    secrets::exportSealed(this, passphrase, [this, root, write, title](QJsonObject sealed, QString error) mutable {
+        if (!error.isEmpty()) return void(QMessageBox::warning(this, title, error));
+        root[QStringLiteral("passwords")] = sealed;
+        write(root);
+    });
 }
 
 void MainWindow::importExport()
@@ -2204,7 +2226,20 @@ void MainWindow::importExport()
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         for (Connection& c : imported)
             for (const char* key : {"preCommand", "postCommand", c.protocol == Protocol::Local ? "command" : "preCommand"}) c.options.erase(key);
-    importConnections(title, std::move(imported), tr("Passwords aren't in exports: enter them with Edit, or when asked while connecting."), true);
+    const QJsonObject sealed = root.value(QStringLiteral("passwords")).toObject();
+    importConnections(title, std::move(imported),
+                      sealed.isEmpty() ? tr("Passwords aren't in this export: enter them with Edit, or when asked while connecting.") : QString(), true);
+    while (!sealed.isEmpty()) { // after the connections: their ids are the passwords' names
+        bool ok = false;
+        const QString passphrase = QInputDialog::getText(this, title, tr("The export has saved passwords. Its passphrase:"), QLineEdit::Password, {}, &ok);
+        if (!ok) return;
+        if (secrets::importSealed(sealed, passphrase, this, [this, title](int added, QString error) {
+                if (!error.isEmpty()) QMessageBox::warning(this, title, error);
+                else QMessageBox::information(this, title, tr("Added %n saved password(s); ones saved here already were kept.", "", added));
+            }))
+            return;
+        QMessageBox::warning(this, title, tr("Wrong passphrase."));
+    }
 }
 
 void MainWindow::duplicateSelected()
