@@ -17,6 +17,10 @@ std::optional<rdc::Connection> connectionFromFile(const QString& path, QString* 
 // Empty if not a MAC address
 QByteArray magicPacket(const QString& mac);
 
+// ip's MAC address in a neighbour table: Linux's /proc/net/arp, or `arp -a`'s output on Windows and macOS.
+// As 00:11:22:33:44:55; empty when ip isn't there or not resolved
+QString macFromNeighbours(const QString& table, const QString& ip);
+
 // The folder in a terminal title as "user@host: ~/dir" (many prompts set it); ~ is home. Empty if none.
 QString titleFolder(const QString& title, const QString& home);
 

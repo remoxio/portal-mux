@@ -434,6 +434,19 @@ static void addressTests()
     assert(packet.size() == 102 && packet.startsWith(QByteArray(6, char(0xFF))) && packet.endsWith(QByteArray("\x00\x11\x22\x33\x44\x5f", 6)));
     assert(magicPacket(QStringLiteral("00-11-22-33-44-5F")) == packet && magicPacket(QStringLiteral("0011223344 5f")).isEmpty());
     assert(magicPacket(QStringLiteral("001122334455")).size() == 102 && magicPacket(QStringLiteral("0011223344")).isEmpty());
+    {
+        const QString proc = QStringLiteral("IP address       HW type     Flags       HW address            Mask     Device\n"
+                                             "10.0.0.10     0x1         0x2         aa:bb:cc:dd:ee:0f     *        enp5s0\n"
+                                             "10.0.0.100    0x1         0x2         11:22:33:44:55:66     *        enp5s0\n"
+                                             "10.0.0.7      0x1         0x0         00:00:00:00:00:00     *        enp5s0\n");
+        assert(macFromNeighbours(proc, QStringLiteral("10.0.0.10")) == QLatin1String("AA:BB:CC:DD:EE:0F")); // not .100's
+        assert(macFromNeighbours(proc, QStringLiteral("10.0.0.7")).isEmpty() && macFromNeighbours(proc, QStringLiteral("10.0.0.1")).isEmpty());
+        const QString windows = QStringLiteral("Interface: 192.168.1.20 --- 0x5\n  Internet Address      Physical Address      Type\n"
+                                               "  192.168.1.1           00-11-22-33-44-55     dynamic\n");
+        assert(macFromNeighbours(windows, QStringLiteral("192.168.1.1")) == QLatin1String("00:11:22:33:44:55"));
+        const QString mac = QStringLiteral("? (192.168.1.1) at 0:11:2:33:44:5 on en0 ifscope [ethernet]\n");
+        assert(macFromNeighbours(mac, QStringLiteral("192.168.1.1")) == QLatin1String("00:11:02:33:44:05"));
+    }
     assert(magicPacket(QStringLiteral("zz:11:22:33:44:55")).isEmpty());
 }
 

@@ -219,6 +219,23 @@ QByteArray magicPacket(const QString& mac)
     return packet;
 }
 
+QString macFromNeighbours(const QString& table, const QString& ip)
+{
+    static const QRegularExpression macPattern(QStringLiteral("\\b([0-9A-Fa-f]{1,2})[:-]([0-9A-Fa-f]{1,2})[:-]([0-9A-Fa-f]{1,2})[:-]"
+                                                              "([0-9A-Fa-f]{1,2})[:-]([0-9A-Fa-f]{1,2})[:-]([0-9A-Fa-f]{1,2})\\b"));
+    const QRegularExpression ipToken(QStringLiteral("(^|[\\s(])%1($|[\\s)])").arg(QRegularExpression::escape(ip)));
+    for (const QString& line : table.split(QLatin1Char('\n'))) {
+        if (ip.isEmpty() || !line.contains(ipToken)) continue;
+        const QRegularExpressionMatch m = macPattern.match(line);
+        if (!m.hasMatch()) continue;
+        QStringList parts;
+        for (int i = 1; i <= 6; ++i) parts << m.captured(i).rightJustified(2, QLatin1Char('0')).toUpper();
+        const QString mac = parts.join(QLatin1Char(':'));
+        if (mac != QLatin1String("00:00:00:00:00:00")) return mac; // 0s: incomplete on Linux
+    }
+    return {};
+}
+
 QString titleFolder(const QString& title, const QString& home)
 {
     static const QRegularExpression prompt(QStringLiteral("^[^@\\s]+@[^:\\s]+:\\s*((?:~|/).*)$"));

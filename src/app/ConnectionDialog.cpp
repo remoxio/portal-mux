@@ -1,5 +1,6 @@
 #include "app/ConnectionDialog.h"
 
+#include "app/Addresses.h"
 #include "app/ConnectionStore.h"
 #include "app/Icons.h"
 #include "app/Logins.h"
@@ -8,6 +9,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFile>
 #include <QFileInfo>
 #include <QDir>
 #include <QCompleter>
@@ -15,6 +17,11 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QHostInfo>
+#include <QMessageBox>
+#include <QProcess>
+#include <QTimer>
+#include <QUdpSocket>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -51,6 +58,59 @@ static QWidget* withBrowse(QLineEdit* edit, bool directory)
         const QString path = directory ? QFileDialog::getExistingDirectory(edit, QString(), edit->text())
                                        : QFileDialog::getOpenFileName(edit, QString(), edit->text());
         if (!path.isEmpty()) edit->setText(path);
+    });
+    return box;
+}
+
+// Find: the host's MAC address from this computer's neighbour (ARP) table, after a packet made it look the host up
+static QWidget* withMacLookup(QLineEdit* edit, QLineEdit* host)
+{
+    auto* box = new QWidget;
+    auto* layout = new QHBoxLayout(box);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto* button = new QPushButton(QObject::tr("Find"));
+    button->setToolTip(QObject::tr("Looks up the host's MAC address; the host must be on, on this computer's local network"));
+    layout->addWidget(edit, 1);
+    layout->addWidget(button);
+    QObject::connect(button, &QPushButton::clicked, edit, [edit, host, button] {
+        const QString name = host->text().trimmed();
+        if (name.isEmpty()) return;
+        button->setEnabled(false);
+        auto fail = [edit, button](const QString& why) {
+            button->setEnabled(true);
+            QMessageBox::information(edit, QObject::tr("Wake-on-LAN"), why);
+        };
+        QHostInfo::lookupHost(name, edit, [edit, button, fail](const QHostInfo& info) {
+            QHostAddress ip;
+            for (const QHostAddress& a : info.addresses())
+                if (a.protocol() == QAbstractSocket::IPv4Protocol) { ip = a; break; }
+            if (ip.isNull()) return fail(QObject::tr("The host's IPv4 address could not be found."));
+            QUdpSocket().writeDatagram("", ip, 9); // to send it, this computer looks the MAC up
+            QTimer::singleShot(1000, edit, [edit, button, fail, ip = ip.toString()] {
+                auto done = [edit, button, fail, ip](const QString& table) {
+                    const QString mac = macFromNeighbours(table, ip);
+                    if (mac.isEmpty()) return fail(QObject::tr("No MAC address for %1. The host must be on, and on this computer's local network (not behind a router or VPN).").arg(ip));
+                    button->setEnabled(true);
+                    edit->setText(mac);
+                };
+#ifdef Q_OS_LINUX
+                QFile file(QStringLiteral("/proc/net/arp"));
+                done(file.open(QIODevice::ReadOnly) ? QString::fromLatin1(file.readAll()) : QString());
+#else
+                auto* arp = new QProcess(edit);
+                QObject::connect(arp, &QProcess::finished, edit, [arp, done] {
+                    done(QString::fromLocal8Bit(arp->readAllStandardOutput()));
+                    arp->deleteLater();
+                });
+                QObject::connect(arp, &QProcess::errorOccurred, edit, [arp, done](QProcess::ProcessError e) {
+                    if (e != QProcess::FailedToStart) return;
+                    done({});
+                    arp->deleteLater();
+                });
+                arp->start(QStringLiteral("arp"), {QStringLiteral("-a")});
+#endif
+            });
+        });
     });
     return box;
 }
@@ -179,6 +239,7 @@ void ConnectionDialog::buildPropertyTabs(const std::map<std::string, std::string
         case PropertyKind::Text:
         case PropertyKind::Secret: {
             editor = field = new QLineEdit(d.kind == PropertyKind::Secret ? QString() : value);
+            if (d.key == "wakeOnLan") field = withMacLookup(static_cast<QLineEdit*>(editor), host_);
             break;
         }
         case PropertyKind::Int: {
