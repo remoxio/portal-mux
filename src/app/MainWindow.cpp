@@ -107,6 +107,7 @@
 #include <QUuid>
 #include <QToolBar>
 #include <QToolButton>
+#include <QWidgetAction>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
@@ -474,7 +475,8 @@ MainWindow::MainWindow(QWidget* parent)
     grabKeysAction_->setToolTip(tr("Send every key to the remote side, Alt+Tab and this window's shortcuts too"));
     scaleAction_ = new QAction(icons::lucide("scaling"), tr("&Scale Remote Screen to Fit Window Size"), this);
     scaleAction_->setIconText(tr("Scale"));
-    disconnectAction_ = new QAction(icons::lucide("unplug"), tr("&Disconnect"), this);
+    disconnectAction_ = new QAction(icons::lucide("x"), tr("&Close"), this);
+    disconnectAction_->setToolTip(tr("Disconnects and closes this tab (in a split, this terminal)"));
     reconnectAction_ = new QAction(icons::lucide("refresh-cw"), tr("&Reconnect"), this);
     connect(reconnectAction_, &QAction::triggered, this, [this] {
         if (RemoteView* view = currentView()) emit view->reconnectRequested();
@@ -505,6 +507,10 @@ MainWindow::MainWindow(QWidget* parent)
     addKeys(tr("Print Screen"), {key(0x137, 0xff61)});
     sendKeysMenu_->addSeparator();
     for (uint32_t i = 0; i < 12; ++i) addKeys(tr("Ctrl+Alt+F%1").arg(i + 1), {ctrl, alt, key(i < 10 ? 0x3B + i : 0x57 + i - 10, 0xffbe + i)});
+    viewMenu_ = new QMenu(tr("&View"), this);
+    viewMenu_->setIcon(icons::lucide("monitor"));
+    keyboardMenu_ = new QMenu(tr("&Keyboard"), this);
+    keyboardMenu_->setIcon(icons::lucide("keyboard"));
     addAction(fullScreenAction_); // its shortcut must work with the menu bar hidden
     paletteAction_ = new QAction(icons::lucide("search"), tr("Command &Palette…"), this);
     paletteAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_P));
@@ -3404,14 +3410,13 @@ QList<QAction*> MainWindow::sessionTools(QWidget* page) const
     if (qobject_cast<VmConsole*>(page) || guest) tools << page->actions() << nullptr; // its power buttons
     if (guest && !guest->consoleShown()) return tools << disconnectAction_; // closes its tab, the console too
     tools << fullScreenAction_;
-    if (guest) tools << pagesAction_;
+    if (guest || viewOf(page)) tools << viewMenu_->menuAction();
     if (viewOf(page)) {
-        tools << scaleAction_ << nullptr << screenshotAction_;
+        tools << screenshotAction_ << nullptr;
         if (!is({"Moonlight", "Test"})) tools << clipboardAction_;
-        if (!is({"Android", "Test"})) tools << nullptr << grabKeysAction_;
-        if (!is({"Android", "Moonlight", "Test"})) tools << sendKeysMenu_->menuAction();
-        if (is({"SPICE"})) tools << nullptr << usbAction_;
-        if (is({"Moonlight"})) tools << nullptr << relaunchAction_;
+        if (!is({"Android", "Test"})) tools << keyboardMenu_->menuAction();
+        if (is({"SPICE"})) tools << usbAction_;
+        if (is({"Moonlight"})) tools << relaunchAction_;
     } else if (TerminalView* terminal = terminalOf(page)) {
         if (terminal->sidePanel()) tools << filesAction_;
         tools << snippetsMenu_->menuAction() << nullptr << typeAllAction_;
@@ -3425,7 +3430,21 @@ void MainWindow::fillSessionBar(QToolBar* bar, const QList<QAction*>& tools)
 {
     QList<QAction*> actions;
     int separator = 0;
-    for (QAction* a : tools) {
+    for (int i = 0; i < tools.size(); ++i) {
+        QAction* a = tools.at(i);
+        if (!a && (actions.isEmpty() || !tools.value(i - 1) || i + 1 == tools.size())) continue; // no doubled or leading separator
+        if (!a && tools.value(i + 1) == disconnectAction_ && i + 2 == tools.size()) { // Close at the right end
+            auto* spacer = bar->findChild<QWidgetAction*>(QStringLiteral("spacer"), Qt::FindDirectChildrenOnly);
+            if (!spacer) {
+                spacer = new QWidgetAction(bar);
+                spacer->setObjectName(QStringLiteral("spacer"));
+                auto* stretch = new QWidget;
+                stretch->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+                spacer->setDefaultWidget(stretch);
+            }
+            actions << spacer;
+            continue;
+        }
         if (!a && separator == separators_.size()) { // as many as a toolbar needs: a VM's SPICE console has five
             separators_ << new QAction(this);
             separators_.last()->setSeparator(true);
@@ -3435,8 +3454,8 @@ void MainWindow::fillSessionBar(QToolBar* bar, const QList<QAction*>& tools)
     if (bar->actions() == actions) return;
     bar->clear();
     bar->addActions(actions);
-    for (QMenu* menu : {sendKeysMenu_, snippetsMenu_, splitMenu_})
-        if (auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(menu->menuAction())))
+    for (QAction* a : actions)
+        if (auto* button = qobject_cast<QToolButton*>(bar->widgetForAction(a)); button && a->menu())
             button->setPopupMode(QToolButton::InstantPopup); // the menu opens on click
     if (bar == sessionBar_ && !bar->property("capsules").toBool()) { // as wide as it can, with text
         bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -3455,7 +3474,6 @@ void MainWindow::updateSessionActions()
     QList<QAction*> tools = sessionTools(page); // the toolbar's, then what has no button, Disconnect last
     if (page) {
         if (!tools.isEmpty() && tools.last() == disconnectAction_) tools.resize(tools.size() - 2);
-        if (tools.contains(screenshotAction_)) tools << nullptr << viewOnlyAction_ << localCursorAction_;
         if (protocolOf(page) == QLatin1String("SSH") && terminalOf(page)) tools << nullptr << copyKeyAction_;
         tools << nullptr << detachAction_ << nullptr << disconnectAction_;
     }
@@ -3467,6 +3485,13 @@ void MainWindow::updateSessionActions()
     if (toolsMenu_->isEmpty()) toolsMenu_->addAction(tr("No session"))->setEnabled(false);
     sessionBar_->setVisible(!sessionBar_->actions().isEmpty() && !isFullScreen() && toolBarAction_->isChecked());
     RemoteView* view = currentView();
+    viewMenu_->clear();
+    if (view) viewMenu_->addAction(scaleAction_);
+    if (qobject_cast<GuestTab*>(currentPage())) viewMenu_->addAction(pagesAction_);
+    if (view) viewMenu_->addActions({viewOnlyAction_, localCursorAction_});
+    keyboardMenu_->clear();
+    keyboardMenu_->addAction(grabKeysAction_);
+    if (protocolOf(currentPage()) != QLatin1String("Moonlight")) keyboardMenu_->addMenu(sendKeysMenu_);
     for (QAction* a : {screenshotAction_, viewOnlyAction_, clipboardAction_, localCursorAction_, grabKeysAction_, scaleAction_,
                        sendKeysMenu_->menuAction()})
         a->setEnabled(view);

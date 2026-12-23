@@ -194,7 +194,7 @@ private:
     QAction *moveUpAction_, *moveDownAction_, *moveToAction_;
     QAction *fullScreenAction_, *screenshotAction_, *viewOnlyAction_, *clipboardAction_, *localCursorAction_,
         *grabKeysAction_, *scaleAction_, *reconnectAction_, *disconnectAction_;
-    QMenu *sendKeysMenu_, *snippetsMenu_;
+    QMenu *sendKeysMenu_, *snippetsMenu_, *viewMenu_, *keyboardMenu_; // the session bar's View and Keyboard
     QAction *toolBarAction_, *sidebarAction_, *statusBarAction_, *tabBarAction_;
     QActionGroup* toolBarStyle_ = nullptr; // macOS: Icon Only, Icon and Text, Text Only
     QAction *usbAction_, *detachAction_, *relaunchAction_, *filesAction_, *pagesAction_, *copyKeyAction_, *typeAllAction_;

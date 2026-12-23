@@ -280,9 +280,8 @@ AzureGuest* AzureView::guestTab(const QString& key, GuestTab::MakeConsole makeCo
         if (client->loaded() && !client->vm(vmKey)) tab->deleteLater(); // deleted
     });
     const Actions a = makeActions(tab, [this, key] { return find(key); });
-    auto* separator = new QAction(tab);
-    separator->setSeparator(true);
-    tab->addActions({a.start, a.restart, a.deallocate, a.powerOff, separator, a.remote, a.bastion, a.portal});
+    tab->addActions({menuAction("power", tr("Power"), {a.start, a.restart, nullptr, a.deallocate, a.powerOff}, tab),
+                     menuAction("plug", tr("Connect"), {a.remote, a.bastion, a.portal}, tab)});
     auto update = [this, a, key] { updateActions(a, find(key).second); };
     connect(client, &AzureClient::changed, tab, update);
     update();
