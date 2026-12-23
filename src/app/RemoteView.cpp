@@ -258,10 +258,13 @@ void RemoteView::onStateChanged(SessionState state)
 
 void RemoteView::onError(std::string message)
 {
-    QMetaObject::invokeMethod(this, [this, text = QString::fromStdString(message)] {
-        prompts::errorIn(this, tr("Connection error"), text, tr("&Reconnect"), [this](bool again) {
-            if (again) emit reconnectRequested();
-            else emit closeRequested();
+    QMetaObject::invokeMethod(this, [this, text = QString::fromStdString(message), asked = asked_] {
+        const bool expired = text == QLatin1String(rdc::passwordExpiredError);
+        if (expired) typed_ = asked; // right, only expired: Change Password signs in with it
+        prompts::errorIn(this, tr("Connection error"), text, expired ? tr("Change &Password") : tr("&Reconnect"), [this, expired](bool again) {
+            if (!again) emit closeRequested();
+            else if (expired) emit changePasswordRequested();
+            else emit reconnectRequested();
         });
     }, Qt::QueuedConnection);
 }

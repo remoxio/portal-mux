@@ -16,6 +16,11 @@ struct Credentials {
     bool needsUser = true, needsDomain = false;
 };
 
+// onError's text when the server wants a new password first (RDP with NLA): the error offers Change Password
+inline constexpr char passwordExpiredError[] =
+    "The password has expired. Change Password connects once without Network Level Authentication, so Windows' own sign-in screen "
+    "can ask for a new one. If the server allows only NLA connections, change it from another session or at the machine.";
+
 // worker thread; marshal to the UI thread
 struct SessionListener {
     virtual ~SessionListener() = default;

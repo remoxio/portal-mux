@@ -1105,6 +1105,9 @@ bool RdpSession::reconnect(std::stop_token stop, bool always)
         case FREERDP_ERROR_CONNECT_LOGON_FAILURE:
         case FREERDP_ERROR_CONNECT_WRONG_PASSWORD:
         case FREERDP_ERROR_CONNECT_ACCESS_DENIED:
+        case FREERDP_ERROR_CONNECT_PASSWORD_EXPIRED:
+        case FREERDP_ERROR_CONNECT_PASSWORD_CERTAINLY_EXPIRED:
+        case FREERDP_ERROR_CONNECT_PASSWORD_MUST_CHANGE:
             return false;
         default:
             break;
@@ -1179,7 +1182,9 @@ void RdpSession::run(std::stop_token stop)
                        info == ERRINFO_RPC_INITIATED_LOGOFF;
     if (failed && !quiet) {
         const char* text = freerdp_get_last_error_string(error);
-        listener_.onError(text && error != FREERDP_ERROR_SUCCESS ? text : "The connection was closed.");
+        const bool expired = error == FREERDP_ERROR_CONNECT_PASSWORD_EXPIRED || error == FREERDP_ERROR_CONNECT_PASSWORD_CERTAINLY_EXPIRED ||
+                             error == FREERDP_ERROR_CONNECT_PASSWORD_MUST_CHANGE;
+        listener_.onError(expired ? passwordExpiredError : text && error != FREERDP_ERROR_SUCCESS ? text : "The connection was closed.");
         listener_.onStateChanged(SessionState::Error);
     } else {
         listener_.onStateChanged(SessionState::Disconnected);

@@ -87,6 +87,7 @@ signals:
     void closeRequested();
     void alwaysTrustChosen();
     void reconnectRequested();
+    void changePasswordRequested(); // RDP: the password expired
     void infoChanged();
     void imageUpdated(QRect dirty); // in the remote's pixels
     void message(const QString& text, int timeoutMs);

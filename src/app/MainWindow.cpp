@@ -2510,6 +2510,12 @@ void MainWindow::openSession(const Connection& c, QWidget* replace, QWidget* bes
         *armed = false;
         openSession(withTyped(c, view->typedCredentials()), scroll);
     });
+    connect(view, &RemoteView::changePasswordRequested, this, [this, scroll, view, c, armed] {
+        *armed = false;
+        Connection once = withTyped(c, view->typedCredentials());
+        once.options["security"] = "tls"; // Windows' sign-in screen, which can change it; NLA would refuse the expired one
+        openSession(once, scroll);
+    });
     connect(view, &RemoteView::closeRequested, scroll, &QObject::deleteLater);
     view->setFocus();
     updateSessionActions(); // now that the view has its options
