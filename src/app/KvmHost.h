@@ -30,6 +30,7 @@ private:
     QWidget* summaryPage();
     QWidget* networksPage();
     QWidget* storagePage();
+    QTreeWidget* interfaces_ = nullptr;
     void sample(); // every 2 s
     void load();   // networks, pools, volumes
     void fillVolumes();

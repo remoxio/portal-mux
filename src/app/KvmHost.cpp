@@ -77,6 +77,8 @@ KvmHost::KvmHost(LibvirtVms* host, QWidget* parent) : GuestTab({}, parent), host
     addWidgetPage(tr("Summary"), "info", summaryPage());
     addWidgetPage(tr("Virtual Networks"), "network", networksPage());
     addWidgetPage(tr("Storage"), "database", storagePage());
+    interfaces_ = table({tr("Name"), tr("State"), tr("Type"), tr("MAC address"), tr("Addresses"), tr("Members")});
+    addWidgetPage(tr("Network Interfaces"), "cable", interfaces_);
     connect(host, &LibvirtVms::changed, this, [this] {
         if (host_ && host_->connected() && pools_->topLevelItemCount() == 0 && networks_->topLevelItemCount() == 0) load(); // reconnected
     });
@@ -316,6 +318,11 @@ void KvmHost::load()
         i->setData(0, Qt::UserRole + 2, n.active);
         if (n.name == net) networks_->setCurrentItem(i);
     }
+    interfaces_->clear();
+    for (const LibvirtVms::Interface& n : host_->interfaceList()) {
+        auto* i = new QTreeWidgetItem(interfaces_, {n.name, n.active ? tr("Up") : tr("Down"), n.type, n.mac, n.addresses, n.members});
+        i->setIcon(0, icons::lucide("cable"));
+    }
     users_ = kvm::diskUsers(host_);
     pools_->clear();
     for (const LibvirtVms::Pool& p : host_->pools()) {
@@ -333,7 +340,7 @@ void KvmHost::load()
     fillVolumes();
     for (int k = 0; k < volumes_->topLevelItemCount(); ++k)
         if (volumes_->topLevelItem(k)->data(0, Qt::UserRole).toString() == volume) volumes_->setCurrentItem(volumes_->topLevelItem(k));
-    for (QTreeWidget* t : {networks_, pools_, volumes_})
+    for (QTreeWidget* t : {networks_, pools_, volumes_, interfaces_})
         for (int c = 0; c + 1 < t->columnCount(); ++c) t->resizeColumnToContents(c);
     updateButtons();
 }

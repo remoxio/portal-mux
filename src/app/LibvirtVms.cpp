@@ -418,6 +418,41 @@ std::optional<LibvirtVms::Usage> LibvirtVms::usage() const
     return u;
 }
 
+std::vector<LibvirtVms::Interface> LibvirtVms::interfaceList() const
+{
+    std::vector<Interface> out;
+    virInterfacePtr* list = nullptr;
+    const int n = connected() ? virConnectListAllInterfaces(worker_->conn, &list, 0) : -1;
+    for (int i = 0; i < n; ++i) {
+        Interface in;
+        in.name = QString::fromUtf8(virInterfaceGetName(list[i]));
+        in.active = virInterfaceIsActive(list[i]) == 1;
+        if (const char* mac = virInterfaceGetMACString(list[i])) in.mac = QString::fromUtf8(mac);
+        QDomDocument doc;
+        const QDomElement root = parsed(doc, taken(virInterfaceGetXMLDesc(list[i], 0)));
+        in.type = root.attribute(u"type"_s);
+        QStringList addresses, members;
+        for (QDomElement p = root.firstChildElement(u"protocol"_s); !p.isNull(); p = p.nextSiblingElement(u"protocol"_s)) {
+            if (!p.firstChildElement(u"dhcp"_s).isNull()) addresses << u"DHCP"_s;
+            for (QDomElement ip = p.firstChildElement(u"ip"_s); !ip.isNull(); ip = ip.nextSiblingElement(u"ip"_s))
+                addresses << ip.attribute(u"address"_s) + (ip.hasAttribute(u"prefix"_s) ? u'/' + ip.attribute(u"prefix"_s) : QString());
+        }
+        for (const QString& kind : {u"bridge"_s, u"bond"_s})
+            for (QDomElement m = root.firstChildElement(kind).firstChildElement(u"interface"_s); !m.isNull(); m = m.nextSiblingElement(u"interface"_s))
+                members << m.attribute(u"name"_s);
+        if (const QDomElement vlan = root.firstChildElement(u"vlan"_s); !vlan.isNull())
+            members << vlan.firstChildElement(u"interface"_s).attribute(u"name"_s);
+        addresses.removeDuplicates();
+        in.addresses = addresses.join(u", "_s);
+        in.members = members.join(u", "_s);
+        out.push_back(std::move(in));
+        virInterfaceFree(list[i]);
+    }
+    std::free(list);
+    std::sort(out.begin(), out.end(), [](const Interface& a, const Interface& b) { return a.name.compare(b.name, Qt::CaseInsensitive) < 0; });
+    return out;
+}
+
 std::vector<LibvirtVms::Network> LibvirtVms::networkList() const
 {
     std::vector<Network> out;

@@ -93,6 +93,11 @@ public:
         bool active = false, autostart = false, persistent = true;
     };
     std::vector<Network> networkList() const;
+    struct Interface {
+        QString name, type, mac, addresses, members; // members: a bridge's or bond's interfaces
+        bool active = false;
+    };
+    std::vector<Interface> interfaceList() const; // the host's own
     enum class ObjectOp { Start, Stop, Delete, DeleteWithStorage, Autostart, NoAutostart };
     QString network(const QString& name, ObjectOp op);
     QString pool(const QString& name, ObjectOp op); // DeleteWithStorage: its directory too, when empty
