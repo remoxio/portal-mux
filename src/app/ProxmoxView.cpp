@@ -93,6 +93,7 @@ ServerState serverState(const ProxmoxClient* c, const QPalette& palette)
     switch (c->problem()) {
     case Problem::NoSecret: return {ProxmoxView::tr("Log in"), ProxmoxView::tr("Double-click to log in"), grey};
     case Problem::Refused: return {ProxmoxView::tr("Login failed"), ProxmoxView::tr("Double-click to log in again"), red};
+    case Problem::SecondFactor: return {ProxmoxView::tr("Code needed"), ProxmoxView::tr("Double-click to enter the code"), orange};
     case Problem::Certificate: return {ProxmoxView::tr("Certificate"), ProxmoxView::tr("Double-click to check its certificate"), orange};
     case Problem::Unreachable: return {ProxmoxView::tr("Unreachable"), ProxmoxView::tr("Double-click to retry"), red};
     case Problem::Other: return {ProxmoxView::tr("Error"), ProxmoxView::tr("Double-click to retry"), red};
@@ -416,7 +417,7 @@ void ProxmoxView::editServer(ProxmoxClient* client)
     look::hintedRow(form, tr("&Address:"), address, tr("A host name or address, with :port when not 8006."));
     look::hintedRow(form, tr("&User:"), user, tr("user@realm, or user@realm!tokenid for an API token."));
     look::hintedRow(form, tr("&Password:"), secret,
-                    tr("Or the API token's secret. Accounts with a second factor need a token.") +
+                    tr("Or the API token's secret. A second factor (TOTP or a recovery key) is asked for after it.") +
                         (client ? QLatin1Char(' ') + tr("Leave empty to keep the saved one.") : QString()));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
@@ -465,8 +466,15 @@ void ProxmoxView::storeSecret(ProxmoxClient* client, const QString& secret)
 void ProxmoxView::fix(ProxmoxClient* client)
 {
     const Server& s = client->server();
-    if (client->problem() != Problem::NoSecret && client->problem() != Problem::Refused) return client->retry();
     bool ok = false;
+    if (client->problem() == Problem::SecondFactor) {
+        const QString code = QInputDialog::getText(this, tr("Log In to %1").arg(QString::fromStdString(s.name)),
+                                                   tr("Code from the authenticator app of %1, or a recovery key:").arg(QString::fromStdString(s.user)),
+                                                   QLineEdit::Normal, {}, &ok);
+        if (ok && !code.trimmed().isEmpty()) client->secondFactor(code);
+        return;
+    }
+    if (client->problem() != Problem::NoSecret && client->problem() != Problem::Refused) return client->retry();
     const QString user = QString::fromStdString(s.user);
     const QString secret = QInputDialog::getText(this, tr("Log In to %1").arg(QString::fromStdString(s.name)),
                                                  proxmox::isApiToken(s.user) ? tr("Secret of the API token %1:").arg(user)

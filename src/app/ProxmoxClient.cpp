@@ -22,6 +22,7 @@ void ProxmoxClient::setServer(proxmox::Server server)
     server_ = std::move(server);
     ticket_.clear();
     csrf_.clear();
+    challenge_.clear();
     asked_ = false;
     rejected_ = false;
 }
@@ -30,6 +31,7 @@ void ProxmoxClient::setSecret(const QString& secret)
 {
     secret_ = secret;
     ticket_.clear();
+    challenge_.clear();
     rejected_ = false;
 }
 
@@ -150,13 +152,58 @@ void ProxmoxClient::login(std::function<void()> then, Fail onFail)
         const QJsonObject d = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toObject();
         if (d.contains(QLatin1String("NeedTFA"))) {
             rejected_ = true;
-            return fail(Problem::Refused, tr("This account logs in with a second factor, which Portal Mux can't do yet: use an API token."), onFail);
+            challenge_ = d.value(QLatin1String("ticket")).toString();
+            return fail(Problem::SecondFactor, tr("This account asks for the code of its second factor."), onFail);
         }
         ticket_ = d.value(QLatin1String("ticket")).toString();
         csrf_ = d.value(QLatin1String("CSRFPreventionToken")).toString();
         if (ticket_.isEmpty()) return fail(Problem::Other, tr("Proxmox accepted the login but sent no ticket."), onFail);
         then();
     }, onFail);
+}
+
+void ProxmoxClient::secondFactor(const QString& code)
+{
+    if (challenge_.isEmpty()) // the challenge was used: the password first
+        return login([this] { refresh(); }, [this, code](const QString&) {
+            if (!challenge_.isEmpty()) secondFactor(code);
+        });
+    QUrlQuery form;
+    form.addQueryItem(QStringLiteral("username"), QString::fromStdString(server_.user));
+    proxmox::addItem(form, QStringLiteral("tfa-challenge"), challenge_);
+    const QString c = code.trimmed();
+    const bool totp = !c.isEmpty() && std::all_of(c.begin(), c.end(), [](QChar ch) { return ch.isDigit(); });
+    proxmox::addItem(form, QStringLiteral("password"), (totp ? QStringLiteral("totp:") : QStringLiteral("recovery:")) + c);
+    challenge_.clear();
+    send("POST", QStringLiteral("/access/ticket"), proxmox::formBody(form), [this](const QByteArray& body) {
+        const QJsonObject d = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toObject();
+        ticket_ = d.value(QLatin1String("ticket")).toString();
+        csrf_ = d.value(QLatin1String("CSRFPreventionToken")).toString();
+        if (ticket_.isEmpty()) return fail(Problem::Other, tr("Proxmox accepted the login but sent no ticket."));
+        rejected_ = false;
+        if (!renew_) {
+            renew_ = new QTimer(this);
+            renew_->setInterval(60 * 60 * 1000);
+            connect(renew_, &QTimer::timeout, this, [this] { // a valid ticket renews itself without the second factor
+                if (ticket_.isEmpty() || rejected_) return;
+                QUrlQuery renew;
+                renew.addQueryItem(QStringLiteral("username"), QString::fromStdString(server_.user));
+                proxmox::addItem(renew, QStringLiteral("password"), ticket_);
+                send("POST", QStringLiteral("/access/ticket"), proxmox::formBody(renew), [this](const QByteArray& body) {
+                    const QJsonObject d = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toObject();
+                    if (const QString t = d.value(QLatin1String("ticket")).toString(); !t.isEmpty()) {
+                        ticket_ = t;
+                        csrf_ = d.value(QLatin1String("CSRFPreventionToken")).toString();
+                    }
+                }, [](const QString&) {});
+            });
+        }
+        renew_->start();
+        refresh();
+    }, [this](const QString&) {
+        rejected_ = true;
+        fail(Problem::SecondFactor, tr("The code was refused. Double-click to try another."));
+    });
 }
 
 void ProxmoxClient::refresh()

@@ -6,7 +6,7 @@
         -object secret,id=spw,data=t1ck3t -spice tls-port=15931,addr=127.0.0.1,x509-dir=DIR,password-secret=spw \
         -object secret,id=vpw,data=PVEVNC:6 -vnc 127.0.0.1:20,password-secret=vpw
 
-Logins: root@pam / pvepass (ticket), root@pam!rdc / tok-secret (API token), tfa@pam / pvepass (asks for 2FA).
+Logins: root@pam / pvepass (ticket), root@pam!rdc / tok-secret (API token), tfa@pam / pvepass (asks for 2FA: TOTP 123456 or recovery abcd-efgh).
 Container 200's console (termproxy) is a bash in a pty, started in DIR.
 """
 import argparse
@@ -842,6 +842,12 @@ class Api(http.server.BaseHTTPRequestHandler):
         form = self.form()
         parts = self.path.split("/")  # ['', 'api2', 'json', 'nodes', node, type, vmid, ...]
         if self.path == "/api2/json/access/ticket":
+            if form.get("username") == "tfa@pam" and form.get("tfa-challenge") == "PVE:!tfa!...":
+                if form.get("password") not in ("totp:123456", "recovery:abcd-efgh"):
+                    return self.reply(401, reason="authentication failure")
+                return self.reply(200, {"username": "tfa@pam", "ticket": TICKET, "CSRFPreventionToken": CSRF})
+            if form.get("password") == TICKET:  # a ticket renews itself
+                return self.reply(200, {"username": form.get("username"), "ticket": TICKET, "CSRFPreventionToken": CSRF})
             if form.get("password") != "pvepass" or form.get("username") not in ("root@pam", "tfa@pam"):
                 return self.reply(401, reason="authentication failure")
             if form["username"] == "tfa@pam":

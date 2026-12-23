@@ -12,6 +12,7 @@ class QHttpMultiPart;
 class QNetworkReply;
 class QNetworkRequest;
 class QSslCertificate;
+class QTimer;
 class QUrlQuery;
 
 // One Proxmox VE server's API: ticket or token auth, pinned certificate.
@@ -30,12 +31,13 @@ public:
 
     const proxmox::Resources& resources() const { return resources_; } // the last known, also while problem() says why not current
     const QString& lastError() const { return lastError_; }
-    enum class Problem { None, NoSecret, Refused, Certificate, Unreachable, Other };
+    enum class Problem { None, NoSecret, Refused, SecondFactor, Certificate, Unreachable, Other };
     Problem problem() const { return problem_; }
     bool loaded() const { return loaded_; } // the last refresh listed the cluster
 
     void refresh();
     void retry(); // also asks about an untrusted certificate again
+    void secondFactor(const QString& code); // a TOTP or recovery code, after Problem::SecondFactor
     // Server errors (login, certificate, unreachable) also emit failed().
     using Fail = std::function<void(const QString& message)>;
     void control(const proxmox::Guest& guest, const QString& action, Fail onFail, const QByteArray& body = {});
@@ -69,6 +71,8 @@ private:
     proxmox::Server server_;
     QString secret_;
     QString ticket_, csrf_;
+    QString challenge_; // a password login's half ticket, waiting for the second factor
+    QTimer* renew_ = nullptr; // a second-factor ticket, before its 2 h end
     QNetworkAccessManager network_;
     proxmox::Resources resources_;
     QString lastError_;
