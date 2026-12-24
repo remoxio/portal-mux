@@ -694,6 +694,18 @@ MainWindow::MainWindow(QWidget* parent)
         look::popUp(menu.get(), sessionBar_, at);
     });
     capsules(sessionBar_, {8, 0, 8, 6}, toolBarStyle_); // under the tabs' track
+    closeBar_ = new QToolBar;
+    closeBar_->setMovable(false);
+    closeBar_->setFloatable(false);
+    closeBar_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    closeBar_->addAction(disconnectAction_);
+    capsules(closeBar_, {0, 0, 8, 6}, toolBarStyle_);
+    sessionRow_ = new QWidget;
+    auto* sessionRow = new QHBoxLayout(sessionRow_);
+    sessionRow->setContentsMargins(0, 0, 0, 0);
+    sessionRow->setSpacing(0);
+    sessionRow->addWidget(sessionBar_, 1);
+    sessionRow->addWidget(closeBar_);
     status_ = new QStatusBar;
     auto cell = [this](const QString& widest) {
         auto* label = new QLabel;
@@ -906,7 +918,7 @@ MainWindow::MainWindow(QWidget* parent)
     workLayout->setContentsMargins(0, 0, 0, 0);
     workLayout->setSpacing(0);
     tabs_ = new SessionTabs;
-    tabs_->setToolBar(sessionBar_);
+    tabs_->setToolBar(sessionRow_);
     workLayout->addWidget(tabs_, 1);
     workLayout->addWidget(status_);
     tabs_->setTabsClosable(settings_->value(QStringLiteral("tabs/closeButtons"), true).toBool());
@@ -947,7 +959,7 @@ MainWindow::MainWindow(QWidget* parent)
         setWindowState(windowState() & ~Qt::WindowFullScreen);
 
     if (testAttribute(Qt::WA_TranslucentBackground)) {
-        for (QWidget* w : std::initializer_list<QWidget*>{menuBar(), work, sessionBar_, status_, tabs_, splitter->handle(1)})
+        for (QWidget* w : std::initializer_list<QWidget*>{menuBar(), work, sessionRow_, sessionBar_, closeBar_, status_, tabs_, splitter->handle(1)})
             w->setAutoFillBackground(true);
         views_->installEventFilter(this);
     }
@@ -3478,7 +3490,11 @@ void MainWindow::fillSessionBar(QToolBar* bar, const QList<QAction*>& tools)
 void MainWindow::updateSessionActions()
 {
     QWidget* page = tabPage();
-    fillSessionBar(sessionBar_, sessionTools(page));
+    QList<QAction*> barTools = sessionTools(page);
+    const bool closable = !barTools.isEmpty() && barTools.last() == disconnectAction_;
+    if (closable) barTools.removeLast(); // in closeBar_
+    fillSessionBar(sessionBar_, barTools);
+    closeBar_->setVisible(closable);
     fillSessionBar(fullScreenBar_, sessionTools(page));
     for (QWidget* top : QApplication::topLevelWidgets()) // a detached page's tools change too: a guest tab's console shown
         if (auto* d = dynamic_cast<DetachedWindow*>(top); d && d->bar && d->page()) fillSessionBar(d->bar, QList<QAction*>{d->attach, nullptr} + sessionTools(d->page()));
@@ -3494,7 +3510,7 @@ void MainWindow::updateSessionActions()
         else toolsMenu_->addSeparator();
     }
     if (toolsMenu_->isEmpty()) toolsMenu_->addAction(tr("No session"))->setEnabled(false);
-    sessionBar_->setVisible(!sessionBar_->actions().isEmpty() && !isFullScreen() && toolBarAction_->isChecked());
+    sessionRow_->setVisible((closable || !sessionBar_->actions().isEmpty()) && !isFullScreen() && toolBarAction_->isChecked());
     RemoteView* view = currentView();
     viewMenu_->clear();
     if (view) viewMenu_->addAction(scaleAction_);

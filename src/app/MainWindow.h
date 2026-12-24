@@ -218,6 +218,8 @@ private:
     std::vector<int> viewOrder() const;     // as the user put them (sidebar/viewOrder)
     void applyViewOrder();
     QToolBar* sessionBar_ = nullptr;
+    QToolBar* closeBar_ = nullptr; // Close, beside the session bar: its overflow never takes it
+    QWidget* sessionRow_ = nullptr;
     QList<QAction*> separators_; // shared by the session toolbars
     int sessionBarTextWidth_ = 0;
     QStatusBar* status_ = nullptr;
