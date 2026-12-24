@@ -39,6 +39,7 @@ public:
 
 signals:
     void openRequested(const QString& key);
+    void nodeRequested(ProxmoxClient* client, const QString& node); // node empty: the datacenter
     void message(const QString& text);
     // tunnel: null for SPICE; the tab takes ownership.
     void consoleReady(const rdc::Connection& connection, const QString& key, QWidget* replace, const QString& address, QObject* tunnel);
@@ -95,7 +96,7 @@ private:
     Folding* folding_;
     QTimer poll_;
     Actions actions_; // the selected row's
-    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_, *upload_, *download_, *shell_;
+    QAction *add_, *refresh_, *edit_, *remove_, *web_, *hideStopped_, *createVm_, *createCt_, *upload_, *download_, *shell_, *openNode_, *datacenter_;
     QAction *showVms_, *showCts_, *showTemplates_, *filter_;
     QLineEdit* search_;
     int following_ = 0; // open tabs: poll while the view is hidden too

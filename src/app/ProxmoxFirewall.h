@@ -11,6 +11,7 @@
 #include <optional>
 
 class ProxmoxClient;
+class QComboBox;
 class QPlainTextEdit;
 class QPushButton;
 class QTabWidget;
@@ -19,7 +20,8 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class QUrlQuery;
 
-// A guest's Firewall page, as the web UI's: Rules, Options, Alias, IPSet and Log.
+// A Firewall page, as the web UI's: a guest's Rules, Options, Alias, IPSet and Log; a node's (guest with no type) Rules, Options and Log;
+// the datacenter's (no node) Rules with its security groups', Options, Alias and IPSet.
 class ProxmoxFirewall : public QWidget {
     Q_OBJECT
 public:
@@ -61,6 +63,8 @@ private:
     void removeEntry();
 
     void loadLog(int start = -1); // -1: the newest lines
+    void addGroup();
+    void removeGroup();
 
     QPointer<ProxmoxClient> client_;
     proxmox::Guest guest_;
@@ -73,5 +77,8 @@ private:
     QPushButton *editRule_, *copyRule_, *removeRule_, *upRule_, *downRule_, *editOption_, *editAlias_, *removeAlias_;
     QPushButton *editSet_, *removeSet_, *addEntry_, *editEntry_, *removeEntry_;
     QPlainTextEdit* log_;
+    QString rulesPath_ = QStringLiteral("rules"); // or a security group's, "groups/<name>"
+    QComboBox* groupPick_ = nullptr;
+    QPushButton *insertGroup_, *removeGroup_ = nullptr;
     QTimer* logTimer_;
 };

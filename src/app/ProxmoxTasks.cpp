@@ -107,14 +107,18 @@ void ProxmoxTasks::load()
 {
     if (!client_) return;
     const QPointer<ProxmoxTasks> self = this;
-    const QString path = QStringLiteral("/nodes/%1/tasks?vmid=%2&limit=500").arg(QString::fromStdString(guest_.node)).arg(guest_.vmid);
+    const QString node = QString::fromStdString(guest_.node);
+    const QString path = node.isEmpty()            ? QStringLiteral("/cluster/tasks") // the datacenter's
+                         : guest_.type.empty() ? QStringLiteral("/nodes/%1/tasks?limit=500").arg(node)
+                                               : QStringLiteral("/nodes/%1/tasks?vmid=%2&limit=500").arg(node).arg(guest_.vmid);
     client_->call("GET", path, {}, [self](const QByteArray& body) {
         if (!self) return;
         const QString was = self->list_->currentItem() ? self->list_->currentItem()->data(0, Qt::UserRole).toString() : QString();
         self->list_->clear();
-        const bool container = self->guest_.type == "lxc";
         for (const QJsonValue& v : dataOf(body).toArray()) {
             const QJsonObject t = v.toObject();
+            const QString type = t.value(QLatin1String("type")).toString();
+            const bool container = self->guest_.type == "lxc" || (type.startsWith(QLatin1String("vz")) && type != QLatin1String("vzdump")); // vzdump: both kinds
             const QString status = t.value(QLatin1String("status")).toString();
             const qint64 end = t.value(QLatin1String("endtime")).toInteger();
             auto* row = new QTreeWidgetItem(self->list_, {when(t.value(QLatin1String("starttime")).toInteger()), when(end),
@@ -127,7 +131,7 @@ void ProxmoxTasks::load()
             if (row->data(0, Qt::UserRole).toString() == was) self->list_->setCurrentItem(row);
         }
         for (int c = 0; c < 5; ++c) self->list_->resizeColumnToContents(c);
-        self->note_->setText(self->list_->topLevelItemCount() ? QString() : tr("No tasks of it on %1.").arg(QString::fromStdString(self->guest_.node)));
+        self->note_->setText(self->list_->topLevelItemCount() ? QString() : self->guest_.type.empty() ? tr("No tasks.") : tr("No tasks of it on %1.").arg(QString::fromStdString(self->guest_.node)));
         self->note_->setVisible(!self->list_->topLevelItemCount());
     }, [self](const QString& error) {
         if (!self) return;

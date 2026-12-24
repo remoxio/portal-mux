@@ -20,6 +20,8 @@
 #include "app/PanelTree.h"
 #include "app/ProxmoxSettings.h"
 #include "app/ProxmoxView.h"
+#include "app/ProxmoxNode.h"
+#include "app/ProxmoxClient.h"
 #include "app/Keymap.h"
 #ifdef PORTAL_MUX_LIBVIRT
 #include "app/KvmGuest.h"
@@ -865,6 +867,15 @@ MainWindow::MainWindow(QWidget* parent)
     connect(proxmox_, &ProxmoxView::openRequested, this, [this](const QString& key) { proxmoxTab(key); });
     connect(proxmox_, &ProxmoxView::consoleReady, this, &MainWindow::openProxmoxConsole);
     connect(proxmox_, &ProxmoxView::terminalReady, this, &MainWindow::openProxmoxTerminal);
+    connect(proxmox_, &ProxmoxView::nodeRequested, this, [this](ProxmoxClient* client, const QString& node) {
+        const QString name = QStringLiteral("proxmoxnode:%1/%2").arg(QString::fromStdString(client->server().id), node);
+        if (auto* tab = findChild<ProxmoxNode*>(name)) return showPage(tab);
+        auto* tab = new ProxmoxNode(client, node);
+        tab->setObjectName(name);
+        tab->setProperty("protocol", QStringLiteral("Proxmox"));
+        connect(client, &QObject::destroyed, tab, &QObject::deleteLater);
+        addSessionTab(tab, tab->name(), QString::fromStdString(client->server().name));
+    });
     connect(proxmox_, &ProxmoxView::message, this, [this](const QString& text) { status_->showMessage(text, 8000); });
     addView("proxmox", icons::brand("proxmox-line"), tr("Proxmox"), proxmox_, proxmox_->titleActions(), tr("Show Pro&xmox"));
     setSshServersEditor(settings_, [this](QWidget* parent) { openSettings(QStringLiteral("sshServers"), parent); });

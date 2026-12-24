@@ -100,6 +100,12 @@ FIREWALL = {  # vmid: rules, options, aliases, ipsets
           "ipsets": {"blocked": {"comment": "bad actors", "entries": [{"cidr": "192.168.1.0/24", "nomatch": 0, "comment": ""},
                                                                      {"cidr": "192.168.1.1", "nomatch": 1, "comment": "gateway"}]}}},
 }
+FIREWALL["cluster"] = {"rules": [{"type": "in", "action": "ACCEPT", "macro": "SSH", "enable": 1, "source": "dc/office"}],
+                      "options": {"enable": 1}, "aliases": DC_ALIASES, "ipsets": {}}
+FIREWALL["group/webservers"] = {"rules": [{"type": "in", "action": "ACCEPT", "macro": "HTTP", "enable": 1},
+                                          {"type": "in", "action": "ACCEPT", "macro": "HTTPS", "enable": 1}], "options": {}, "aliases": [], "ipsets": {}}
+UPDATES = [dict(Package="pve-manager", OldVersion="8.3.1", Version="8.3.2", Title="Proxmox Virtual Environment Management Tools", Origin="Proxmox"),
+           dict(Package="openssl", OldVersion="3.0.15-1~deb12u1", Version="3.0.16-1~deb12u1", Title="Secure Sockets Layer toolkit", Origin="Debian")]
 RULE_KEYS = ("type", "action", "macro", "iface", "proto", "source", "dest", "sport", "dport", "icmp-type", "log", "comment", "enable")
 TEMPLATES = {"local": ["local:vztmpl/debian-12-standard_12.7-1_amd64.tar.zst", "local:vztmpl/alpine-3.20-default_20240908_amd64.tar.xz"]}
 ISOS = {"local": ["local:iso/Win11_24H2.iso", "local:iso/debian-12.8.0-amd64-netinst.iso"], "nas-iso": ["nas-iso:iso/ubuntu-24.04.1-live-server-amd64.iso"]}
@@ -335,10 +341,10 @@ class Api(http.server.BaseHTTPRequestHandler):
 
     def firewall(self, method, vmid, rest, form):
         """A guest's firewall: rules, options, aliases, ipset, refs, log."""
-        if int(vmid) == 110:  # as a token without VM.Config.Network on it
+        if str(vmid) == "110":  # as a token without VM.Config.Network on it
             return self.reply(403, message="Permission check failed (/vms/110, VM.Audit)\n")
         with lock:
-            fw = FIREWALL.setdefault(int(vmid), {"rules": [], "options": {}, "aliases": [], "ipsets": {}})
+            fw = FIREWALL.setdefault(int(vmid) if str(vmid).isdigit() else vmid, {"rules": [], "options": {}, "aliases": [], "ipsets": {}})
             what = rest[0].split("?")[0]
             digest = lambda o: hashlib.sha1(json.dumps(o, sort_keys=True).encode()).hexdigest()[:16]
             if what == "rules":
@@ -477,6 +483,88 @@ class Api(http.server.BaseHTTPRequestHandler):
             return {"proto": "missing property - 'proto' is required with 'dport' or 'sport'"}
         return None
 
+    def scoped_firewall(self, method, form):
+        """A node's firewall, the datacenter's and its security groups."""
+        url = urllib.parse.urlsplit(self.path)
+        parts = url.path.split("/")
+        if method in ("GET", "DELETE"):
+            form = {**form, **dict(urllib.parse.parse_qsl(url.query))}
+        if len(parts) >= 7 and parts[3] == "nodes" and parts[5] == "firewall":
+            return self.firewall(method, "node/" + parts[4], parts[6:], form) or True
+        if parts[1:5] != ["api2", "json", "cluster", "firewall"] or len(parts) < 6 or parts[5] == "macros":
+            return False
+        if parts[5] != "groups":
+            return self.firewall(method, "cluster", parts[5:], form) or True
+        with lock:
+            if len(parts) == 6:
+                if method == "GET":
+                    return self.reply(200, GROUPS) or True
+                name = form.get("group", "")
+                if any(g["group"] == name for g in GROUPS):
+                    return self.reply(500, message=f"security group '{name}' already exists\n") or True
+                GROUPS.append({"group": name, "comment": form.get("comment", ""), "digest": "g"})
+                print("firewall: group add", name, flush=True)
+                return self.reply(200) or True
+            name = parts[6]
+            if not any(g["group"] == name for g in GROUPS):
+                return self.reply(500, message=f"no such security group '{name}'\n") or True
+            if len(parts) == 7 and method == "DELETE":
+                if FIREWALL.get("group/" + name, {}).get("rules"):
+                    return self.reply(500, message=f"security group '{name}' is not empty\n") or True
+                GROUPS[:] = [g for g in GROUPS if g["group"] != name]
+                print("firewall: group delete", name, flush=True)
+                return self.reply(200) or True
+        return self.firewall(method, "group/" + name, ["rules"] + parts[7:], form) or True
+
+    def node_pages(self):
+        """A node's status, graphs, disks, updates, journal; the datacenter's storage and tasks."""
+        url = urllib.parse.urlsplit(self.path)
+        parts, query = url.path.split("/"), dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/api2/json/storage":
+            return self.reply(200, [dict(storage=s["storage"], type=s["type"], content=s["content"], path=f"/mnt/{s['storage']}",
+                                         shared=int(s["type"] != "dir")) for s in STORAGES]) or True
+        if url.path == "/api2/json/cluster/tasks":
+            with lock:
+                rows = sorted((task_info(u) for u in TASKS), key=lambda t: -t["starttime"])
+            return self.reply(200, rows) or True
+        if len(parts) < 6 or parts[3] != "nodes" or parts[4] not in NODES:
+            return False
+        node, what = parts[4], "/".join(parts[5:])
+        if what == "status":
+            return self.reply(200, dict(cpu=random.uniform(0.02, 0.3), loadavg=["0.42", "0.37", "0.31"], uptime=int(time.time() - STARTED) + 273600,
+                                        cpuinfo=dict(cpus=8, sockets=1, cores=8, model="AMD Ryzen 7 5800X 8-Core Processor", mhz="3800.000"),
+                                        memory=dict(total=32 << 30, used=11 << 30, free=21 << 30), swap=dict(total=8 << 30, used=1 << 28, free=(8 << 30) - (1 << 28)),
+                                        rootfs=dict(total=100 << 30, used=23 << 30, avail=77 << 30), kversion="Linux 6.8.12-5-pve #1 SMP PREEMPT_DYNAMIC PMX 6.8.12-5",
+                                        pveversion="pve-manager/8.3.2/3e76eec21c4a14a7", **{"boot-info": {"mode": "efi", "secureboot": 0}})) or True
+        if what == "rrddata":
+            out = []
+            for r in rrd(sum(map(ord, node)), query.get("timeframe"), query.get("cf") == "MAX"):
+                out.append(dict(time=r["time"], **({} if "cpu" not in r else dict(cpu=r["cpu"] / 2, iowait=r["cpu"] / 20, memtotal=32 << 30,
+                                memused=r["mem"] * 8, netin=r["netin"] * 3, netout=r["netout"] * 3, loadavg=r["cpu"] * 4))))
+            return self.reply(200, out) or True
+        if what == "disks/list":
+            return self.reply(200, [dict(devpath="/dev/nvme0n1", type="nvme", used="partitions", size=1000204886016, gpt=1, model="Samsung SSD 980 PRO 1TB",
+                                         serial="S5GXNX0T123456", health="PASSED", wearout=97),
+                                    dict(devpath="/dev/sda", type="hdd", used="ZFS", size=4000787030016, gpt=1, model="WDC WD40EFRX-68N32N0",
+                                         serial="WD-WCC7K1234567", health="PASSED", wearout="N/A")]) or True
+        if what == "apt/update":
+            if self.command == "POST":
+                with lock:
+                    return self.reply(200, task(node, "", "aptupdate", lasts=2)) or True
+            return self.reply(200, UPDATES) or True
+        if what == "journal":
+            lines = [f"Dec 23 10:{m:02d}:00 {node} pvedaemon[1234]: <root@pam> successful auth for user 'root@pam'" for m in range(60)]
+            return self.reply(200, ["-- cursor: s=1"] + lines[-int(query.get("lastentries", 500)):] + ["-- cursor: s=2"]) or True
+        if what == "network" and not query.get("type"):
+            return self.reply(200, [dict(iface="enp5s0", type="eth", active=1, autostart=1, exists=1),
+                                    dict(iface="vmbr0", type="bridge", active=1, autostart=1, bridge_ports="enp5s0", bridge_vlan_aware=1,
+                                         cidr="10.0.0.2/24", gateway="10.0.0.1", comments="LAN\n"),
+                                    dict(iface="vmbr1", type="bridge", active=1, autostart=1, bridge_ports="", cidr="10.10.10.1/24")]) or True
+        if what == "storage" and not query.get("content"):
+            return self.reply(200, [dict(storage=s["storage"], type=s["type"], content=s["content"], active=1, enabled=1, shared=int(s["type"] != "dir"),
+                                         total=s["total"], used=s["total"] - s["avail"], avail=s["avail"]) for s in STORAGES]) or True
+        return False
+
     def pages(self, method, form):
         """Task History, Monitor, Replication and Permissions; True when it answered."""
         url = urllib.parse.urlsplit(self.path)
@@ -586,6 +674,10 @@ class Api(http.server.BaseHTTPRequestHandler):
         if not self.auth(False):
             return
         if self.pages("GET", {}):
+            return
+        if self.scoped_firewall("GET", {}):
+            return
+        if self.node_pages():
             return
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.split("/")
@@ -857,6 +949,10 @@ class Api(http.server.BaseHTTPRequestHandler):
             return
         if self.pages("POST", form):
             return
+        if self.scoped_firewall("POST", form):
+            return
+        if self.node_pages():
+            return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             return self.firewall("POST", parts[6], parts[8:], form)
         if len(parts) == 6 and parts[3] == "nodes" and parts[5] == "termproxy":  # the node's shell
@@ -1063,6 +1159,8 @@ class Api(http.server.BaseHTTPRequestHandler):
             return
         if self.pages("PUT", form):
             return
+        if self.scoped_firewall("PUT", form):
+            return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             return self.firewall("PUT", parts[6], parts[8:], form)
         if len(parts) >= 9 and parts[3] == "nodes" and parts[5] == "storage" and parts[7] == "content":
@@ -1120,6 +1218,8 @@ class Api(http.server.BaseHTTPRequestHandler):
         if not self.auth(True):
             return
         if self.pages("DELETE", {}):
+            return
+        if self.scoped_firewall("DELETE", {}):
             return
         if len(parts) >= 9 and parts[3] == "nodes" and parts[7] == "firewall":
             url = urllib.parse.urlsplit(self.path)

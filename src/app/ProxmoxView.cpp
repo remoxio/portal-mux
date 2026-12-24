@@ -186,10 +186,18 @@ ProxmoxView::ProxmoxView(QSettings* settings, QString configDir, QWidget* parent
             nodeShell(QString::fromStdString(c->server().id) + QLatin1Char('/') + selectedNode(), nullptr);
     });
     shell_->setToolTip(tr("A terminal on the node, as root, like the web UI's Shell"));
+    openNode_ = make("server", tr("&Open Node"), [this] {
+        if (ProxmoxClient* c = selectedClient(); c && !selectedNode().isEmpty()) emit nodeRequested(c, selectedNode());
+    });
+    openNode_->setToolTip(tr("The node's tab: summary, network, storage, disks, updates, system log, tasks, firewall"));
+    datacenter_ = make("building", tr("D&atacenter"), [this] {
+        if (ProxmoxClient* c = selectedClient()) emit nodeRequested(c, {});
+    });
+    datacenter_->setToolTip(tr("The datacenter's tab: its nodes, storage, tasks and firewall with security groups"));
     rowMenus(tree_, [this] { return selectedGuest().has_value(); },
              {a.open, separator(), a.start, a.suspend, a.resume, a.hibernate, separator(), a.shutdown, a.reboot,
               separator(), a.stop, a.reset, separator(), a.migrate, a.clone, a.toTemplate, a.destroy},
-             {shell_, separator(), createVm_, createCt_, separator(), upload_, download_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
+             {openNode_, shell_, datacenter_, separator(), createVm_, createCt_, separator(), upload_, download_, separator(), web_, refresh_, edit_, remove_, separator(), add_}, {refresh_, add_});
     connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
         if (selectedGuest()) return actions_.open->trigger(); // its tab, on Summary; Console connects when its page is opened
         if (ProxmoxClient* c = selectedClient(); c && c->problem() != Problem::None) return fix(c);
@@ -632,7 +640,8 @@ void ProxmoxView::updateActions()
     updateActions(actions_, selectedGuest());
     for (QAction* a : {edit_, remove_}) a->setEnabled(selectedClient());
     const bool healthy = selectedClient() && selectedClient()->problem() == Problem::None && !selectedNode().isEmpty();
-    for (QAction* a : {shell_, createVm_, createCt_, upload_, download_}) a->setEnabled(healthy);
+    for (QAction* a : {shell_, openNode_, createVm_, createCt_, upload_, download_}) a->setEnabled(healthy);
+    datacenter_->setEnabled(selectedClient() && selectedClient()->problem() == Problem::None);
     web_->setEnabled(selectedClient() || clients_.size() == 1);
     refresh_->setEnabled(!clients_.empty());
 }

@@ -128,6 +128,7 @@ qt_add_executable(portal-mux WIN32 MACOSX_BUNDLE
     src/app/ProxmoxSnapshots.cpp
     src/app/ProxmoxTasks.cpp
     src/app/ProxmoxMonitor.cpp
+    src/app/ProxmoxNode.cpp
     src/app/ProxmoxReplication.cpp
     src/app/ProxmoxPermissions.cpp
     src/app/ProxmoxGuestActions.cpp

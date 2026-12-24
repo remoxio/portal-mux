@@ -25,6 +25,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <span>
 
 using namespace proxmox::form;
 
@@ -84,7 +85,7 @@ struct Option {
     const char* name;
     const char* fallback;
 };
-const Option options[] = {
+const Option guestOptions[] = {
     {"enable", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Firewall"), "0"},
     {"dhcp", "DHCP", "1"},
     {"ndp", "NDP", "1"},
@@ -96,7 +97,30 @@ const Option options[] = {
     {"policy_in", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Input Policy"), "DROP"},
     {"policy_out", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Output Policy"), "ACCEPT"},
 };
-bool isBoolean(const QString& key) { return !key.startsWith(QLatin1String("log_")) && !key.startsWith(QLatin1String("policy_")); }
+const Option nodeOptions[] = {
+    {"enable", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Firewall"), "1"},
+    {"nosmurfs", QT_TRANSLATE_NOOP("ProxmoxFirewall", "SMURFS filter"), "1"},
+    {"tcpflags", QT_TRANSLATE_NOOP("ProxmoxFirewall", "TCP flags filter"), "0"},
+    {"ndp", "NDP", "1"},
+    {"log_level_in", "log_level_in", "nolog"},
+    {"log_level_out", "log_level_out", "nolog"},
+    {"smurf_log_level", "smurf_log_level", "nolog"},
+    {"tcp_flags_log_level", "tcp_flags_log_level", "nolog"},
+};
+const Option datacenterOptions[] = {
+    {"enable", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Firewall"), "0"},
+    {"ebtables", "ebtables", "1"},
+    {"policy_in", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Input Policy"), "DROP"},
+    {"policy_out", QT_TRANSLATE_NOOP("ProxmoxFirewall", "Output Policy"), "ACCEPT"},
+};
+std::span<const Option> optionsOf(const proxmox::Guest& g)
+{
+    if (g.node.empty()) return datacenterOptions;
+    if (g.type.empty()) return nodeOptions;
+    return guestOptions;
+}
+bool isLog(const QString& key) { return key.startsWith(QLatin1String("log_")) || key.endsWith(QLatin1String("_log_level")); }
+bool isBoolean(const QString& key) { return !isLog(key) && !key.startsWith(QLatin1String("policy_")); }
 } // namespace
 
 ProxmoxFirewall::ProxmoxFirewall(ProxmoxClient* client, proxmox::Guest guest, QWidget* parent)
@@ -111,9 +135,24 @@ ProxmoxFirewall::ProxmoxFirewall(ProxmoxClient* client, proxmox::Guest guest, QW
     };
 
     auto* rulesBar = new QHBoxLayout;
+    auto* groupBar = new QHBoxLayout;
+    if (guest_.node.empty()) { // the datacenter's rules, or a security group's
+        groupPick_ = new QComboBox;
+        groupPick_->addItem(tr("Datacenter"));
+        connect(groupPick_, &QComboBox::currentIndexChanged, this, [this](int i) {
+            rulesPath_ = i > 0 ? QStringLiteral("groups/") + groupPick_->itemText(i) : QStringLiteral("rules");
+            updateButtons();
+            loadRules();
+        });
+        groupBar->addWidget(new QLabel(tr("Rules of:")));
+        groupBar->addWidget(groupPick_);
+        button(groupBar, tr("Add &Group…"), [this] { addGroup(); });
+        removeGroup_ = button(groupBar, tr("Remove G&roup"), [this] { removeGroup(); });
+        groupBar->addStretch();
+    }
     button(rulesBar, tr("&Add"), [this] { editRule(true); });
     copyRule_ = button(rulesBar, tr("&Copy"), [this] { editRule(true, true); });
-    button(rulesBar, tr("&Insert: Security Group"), [this] { editGroupRule(true); });
+    insertGroup_ = button(rulesBar, tr("&Insert: Security Group"), [this] { editGroupRule(true); });
     removeRule_ = button(rulesBar, tr("&Remove"), [this] { removeRule(); });
     editRule_ = button(rulesBar, tr("&Edit"), [this] { editRule(false); });
     upRule_ = button(rulesBar, tr("Move &Up"), [this] { moveRule(-1); });
@@ -169,7 +208,9 @@ ProxmoxFirewall::ProxmoxFirewall(ProxmoxClient* client, proxmox::Guest guest, QW
     connect(logTimer_, &QTimer::timeout, this, [this] { loadLog(); });
 
     tabs_ = new QTabWidget;
-    tabs_->addTab(page(rulesBar, rulesList_), tr("Rules"));
+    QWidget* rulesPage = page(rulesBar, rulesList_);
+    static_cast<QVBoxLayout*>(rulesPage->layout())->insertLayout(0, groupBar);
+    tabs_->addTab(rulesPage, tr("Rules"));
     tabs_->addTab(page(optionsBar, optionsList_), tr("Options"));
     tabs_->addTab(page(aliasBar, aliasesList_), tr("Alias"));
     tabs_->addTab(split, tr("IPSet"));
@@ -188,6 +229,11 @@ ProxmoxFirewall::ProxmoxFirewall(ProxmoxClient* client, proxmox::Guest guest, QW
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(tabs_);
+    if (guest_.type.empty() && !guest_.node.empty()) { // a node has no aliases or IP sets of its own
+        tabs_->setTabVisible(2, false);
+        tabs_->setTabVisible(3, false);
+    }
+    if (guest_.node.empty()) tabs_->setTabVisible(4, false); // nor the datacenter a log
     updateButtons();
 }
 
@@ -208,7 +254,8 @@ void ProxmoxFirewall::hideEvent(QHideEvent* event)
 
 QString ProxmoxFirewall::path(const QString& rest) const
 {
-    return QStringLiteral("/nodes/%1/%2/%3/firewall/%4").arg(QString::fromStdString(guest_.node), QString::fromStdString(guest_.type)).arg(guest_.vmid).arg(rest);
+    if (guest_.node.empty()) return QStringLiteral("/cluster/firewall/") + rest;
+    return ProxmoxClient::guestPath(guest_, QStringLiteral("firewall/") + rest);
 }
 
 void ProxmoxFirewall::get(const QString& rest, std::function<void(const QJsonArray&)> done, QTreeWidget* list)
@@ -240,8 +287,12 @@ void ProxmoxFirewall::loadAll()
 {
     loadRules();
     loadOptions();
-    loadAliases();
-    loadSets();
+    if (guest_.type.empty() && !guest_.node.empty()) {
+        loadRefs();
+    } else {
+        loadAliases();
+        loadSets();
+    }
     get(QStringLiteral("/cluster/firewall/macros"), [this](const QJsonArray& macros) {
         macros_.clear();
         for (const QJsonValue& v : macros) macros_.push_back({text(v.toObject(), "macro"), {text(v.toObject(), "macro"), text(v.toObject(), "descr")}});
@@ -250,6 +301,20 @@ void ProxmoxFirewall::loadAll()
     get(QStringLiteral("/cluster/firewall/groups"), [this](const QJsonArray& groups) {
         groups_.clear();
         for (const QJsonValue& v : groups) groups_.push_back({text(v.toObject(), "group"), {text(v.toObject(), "group"), text(v.toObject(), "comment")}});
+        if (!groupPick_) return;
+        const QString pick = groupPick_->property("pick").toString(); // one just created
+        const QString was = pick.isEmpty() ? groupPick_->currentText() : pick;
+        groupPick_->setProperty("pick", {});
+        const QSignalBlocker quiet(groupPick_);
+        while (groupPick_->count() > 1) groupPick_->removeItem(1);
+        for (const proxmox::GridRow& g : groups_) groupPick_->addItem(g.value);
+        groupPick_->setCurrentIndex(std::max(groupPick_->findText(was), 0));
+        const QString path = groupPick_->currentIndex() > 0 ? QStringLiteral("groups/") + groupPick_->currentText() : QStringLiteral("rules");
+        if (path != rulesPath_) {
+            rulesPath_ = path;
+            loadRules();
+        }
+        updateButtons();
     });
 }
 
@@ -260,6 +325,8 @@ void ProxmoxFirewall::updateButtons()
     copyRule_->setEnabled(r && text(*r, "type") != QLatin1String("group"));
     upRule_->setEnabled(r && row(rulesList_) > 0);
     downRule_->setEnabled(r && row(rulesList_) < rulesList_->topLevelItemCount() - 1);
+    insertGroup_->setEnabled(rulesPath_ == QLatin1String("rules")); // groups don't nest
+    if (removeGroup_) removeGroup_->setEnabled(groupPick_->currentIndex() > 0);
     editOption_->setEnabled(optionsList_->currentItem());
     for (QPushButton* b : {editAlias_, removeAlias_}) b->setEnabled(aliasesList_->currentItem());
     for (QPushButton* b : {editSet_, removeSet_, addEntry_}) b->setEnabled(setsList_->currentItem());
@@ -268,7 +335,7 @@ void ProxmoxFirewall::updateButtons()
 
 void ProxmoxFirewall::loadRefs()
 {
-    get(QStringLiteral("refs"), [this](const QJsonArray& refs) {
+    get(guest_.type.empty() && !guest_.node.empty() ? QStringLiteral("/cluster/firewall/refs") : QStringLiteral("refs"), [this](const QJsonArray& refs) {
         refs_.clear();
         for (const QJsonValue& v : refs) {
             const QJsonObject r = v.toObject();
@@ -288,7 +355,7 @@ std::optional<QJsonObject> ProxmoxFirewall::rule() const
 
 void ProxmoxFirewall::loadRules()
 {
-    get(QStringLiteral("rules"), [this](const QJsonArray& rules) {
+    get(rulesPath_, [this](const QJsonArray& rules) {
         const int was = row(rulesList_);
         rules_ = rules;
         const QSignalBlocker quiet(rulesList_);
@@ -318,7 +385,7 @@ void ProxmoxFirewall::toggleRule(QTreeWidgetItem* item)
     QUrlQuery form;
     form.addQueryItem(QStringLiteral("enable"), item->checkState(1) == Qt::Checked ? QStringLiteral("1") : QStringLiteral("0"));
     form.addQueryItem(QStringLiteral("digest"), text(r, "digest"));
-    send("PUT", QStringLiteral("rules/") + text(r, "pos"), form, [this] { loadRules(); });
+    send("PUT", rulesPath_ + QLatin1Char('/') + text(r, "pos"), form, [this] { loadRules(); });
 }
 
 void ProxmoxFirewall::moveRule(int by)
@@ -330,7 +397,7 @@ void ProxmoxFirewall::moveRule(int by)
     form.addQueryItem(QStringLiteral("moveto"), QString::number(by > 0 ? to + 1 : to)); // Proxmox puts it before moveto
     form.addQueryItem(QStringLiteral("digest"), text(*r, "digest"));
     const QString pos = text(*r, "pos");
-    send("PUT", QStringLiteral("rules/") + pos, form, [this, to] {
+    send("PUT", rulesPath_ + QLatin1Char('/') + pos, form, [this, to] {
         rulesList_->setCurrentItem(rulesList_->topLevelItem(to));
         loadRules();
     });
@@ -341,7 +408,7 @@ void ProxmoxFirewall::removeRule()
     const std::optional<QJsonObject> r = rule();
     if (!r) return;
     if (!prompts::confirm(this, tr("Remove"), tr("Remove rule %1?").arg(text(*r, "pos")), tr("&Remove"), QStyle::SP_MessageBoxWarning)) return;
-    send("DELETE", QStringLiteral("rules/%1?digest=%2").arg(text(*r, "pos"), text(*r, "digest")), {}, [this] { loadRules(); });
+    send("DELETE", rulesPath_ + QStringLiteral("/%1?digest=%2").arg(text(*r, "pos"), text(*r, "digest")), {}, [this] { loadRules(); });
 }
 
 // Proxmox refuses "iface=", so an emptied interface is deleted, as the web UI does
@@ -437,11 +504,11 @@ void ProxmoxFirewall::editRule(bool create, bool copy, const QJsonObject& draft)
         if (copy && current) add("pos", text(*current, "pos"));
         for (const char* key : {"iface", "source", "dest", "macro", "proto", "sport", "dport", "icmp-type", "log", "comment"})
             if (form.queryItemValue(QString::fromLatin1(key)).isEmpty()) form.removeQueryItem(QString::fromLatin1(key));
-        return send("POST", QStringLiteral("rules"), form, [this] { loadRules(); }, again);
+        return send("POST", rulesPath_, form, [this] { loadRules(); }, again);
     }
     clearIface(form);
     add("digest", text(r, "digest"));
-    send("PUT", QStringLiteral("rules/") + text(r, "pos"), form, [this] { loadRules(); }, again);
+    send("PUT", rulesPath_ + QLatin1Char('/') + text(r, "pos"), form, [this] { loadRules(); }, again);
 }
 
 void ProxmoxFirewall::editGroupRule(bool create)
@@ -465,10 +532,10 @@ void ProxmoxFirewall::editGroupRule(bool create)
     form.addQueryItem(QStringLiteral("enable"), enable->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
     if (!create || !iface->text().trimmed().isEmpty()) form.addQueryItem(QStringLiteral("iface"), iface->text().trimmed());
     if (!create || !comment->text().isEmpty()) proxmox::addItem(form, QStringLiteral("comment"), comment->text());
-    if (create) return send("POST", QStringLiteral("rules"), form, [this] { loadRules(); });
+    if (create) return send("POST", rulesPath_, form, [this] { loadRules(); });
     clearIface(form);
     form.addQueryItem(QStringLiteral("digest"), text(r, "digest"));
-    send("PUT", QStringLiteral("rules/") + text(r, "pos"), form, [this] { loadRules(); });
+    send("PUT", rulesPath_ + QLatin1Char('/') + text(r, "pos"), form, [this] { loadRules(); });
 }
 
 // Options
@@ -482,7 +549,7 @@ void ProxmoxFirewall::loadOptions()
         self->options_ = QJsonDocument::fromJson(body).object().value(QLatin1String("data")).toObject();
         const QString was = self->optionsList_->currentItem() ? self->optionsList_->currentItem()->data(0, Qt::UserRole).toString() : QString();
         self->optionsList_->clear();
-        for (const Option& o : options) {
+        for (const Option& o : optionsOf(self->guest_)) {
             const QString key = QString::fromLatin1(o.key);
             QString v = text(self->options_, o.key);
             const bool set = !v.isEmpty();
@@ -506,7 +573,8 @@ void ProxmoxFirewall::editOption()
     const QTreeWidgetItem* item = optionsList_->currentItem();
     if (!item) return;
     const QString key = item->data(0, Qt::UserRole).toString();
-    const Option* o = std::find_if(std::begin(options), std::end(options), [&key](const Option& x) { return key == QLatin1String(x.key); });
+    const std::span<const Option> all = optionsOf(guest_);
+    const Option* o = &*std::find_if(all.begin(), all.end(), [&key](const Option& x) { return key == QLatin1String(x.key); });
     const QString was = text(options_, o->key);
     const QString current = was.isEmpty() ? QString::fromLatin1(o->fallback) : was;
     Window w(this, tr("Edit: %1").arg(tr(o->name)));
@@ -516,7 +584,7 @@ void ProxmoxFirewall::editOption()
         box = check({}, current == QLatin1String("1"));
         w.add(Window::Left, tr(o->name) + QLatin1Char(':'), box);
     } else {
-        list = key.startsWith(QLatin1String("log_")) ? choice(logItems(), current)
+        list = isLog(key) ? choice(logItems(), current)
                                                      : choice(named({QStringLiteral("ACCEPT"), QStringLiteral("REJECT"), QStringLiteral("DROP")}), current);
         w.add(Window::Left, tr(o->name) + QLatin1Char(':'), list);
     }
@@ -718,4 +786,33 @@ void ProxmoxFirewall::loadLog(int start)
     }, [self](const QString& error) {
         if (self) self->log_->setPlainText(error);
     });
+}
+
+// Security groups, the datacenter's
+
+void ProxmoxFirewall::addGroup()
+{
+    Window w(this, tr("Create: Security Group"));
+    QLineEdit* name = line({});
+    QLineEdit* comment = line({});
+    w.add(Window::Left, tr("Name:"), name);
+    w.add(Window::Wide, tr("Comment:"), comment);
+    if (!w.run() || name->text().trimmed().isEmpty()) return;
+    QUrlQuery form;
+    form.addQueryItem(QStringLiteral("group"), name->text().trimmed());
+    proxmox::addItem(form, QStringLiteral("comment"), comment->text());
+    send("POST", QStringLiteral("groups"), form, [this, n = name->text().trimmed()] {
+        loadAll();
+        groupPick_->setProperty("pick", n);
+    });
+}
+
+void ProxmoxFirewall::removeGroup()
+{
+    if (!groupPick_ || groupPick_->currentIndex() <= 0) return;
+    const QString name = groupPick_->currentText();
+    if (!prompts::confirm(this, tr("Remove"), tr("Remove security group %1? Proxmox refuses while it has rules or is used.").arg(name), tr("&Remove"),
+                          QStyle::SP_MessageBoxWarning))
+        return;
+    send("DELETE", QStringLiteral("groups/") + name, {}, [this] { loadAll(); });
 }
